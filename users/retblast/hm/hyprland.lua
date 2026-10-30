@@ -90,6 +90,21 @@ hl.config({
 		disable_hyprland_logo = true,
 		force_default_wallpaper = 0,
 	},
+
+	-- Hyprland 0.56 does not write its own log to the file by default:
+	-- debug.disable_logs is true out of the box, so the logger drops
+	-- every message the compositor itself produces. The input backend
+	-- writes through a separate connection, so its lines still arrive
+	-- and the file looks alive, but the compositor is silent.
+	--
+	-- The workspace reaping diagnostics are debug messages, so they
+	-- never reached the file and the reaping could not be checked.
+	-- Logging is turned on here, with the timestamps, so the order of
+	-- the events can be read back.
+	debug = {
+		disable_logs = false,
+		disable_time = false,
+	},
 })
 
 hl.curve("smooth", { type = "bezier", points = { { 0.25, 0.9 }, { 0.1, 1.0 } } })

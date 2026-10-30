@@ -47,10 +47,64 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-10-29 | keyd grabs only the internal laptop keyboard, so every keyboard keeps its own layout | keyd re-emits the events of every keyboard on one virtual keyboard, so the compositor cannot tell the keyboards apart and the layout was global |
 | 2026-10-29 | the switch animation continues from the render offset of the strip drag | the switch animation warps the offset to the screen edge first, which threw the drag away: the content jumped to the edge and slid home from there |
 | 2026-10-29 | the workspace offset and the window move share one animation curve | both run at the same time during a switch and are added together, so two different speeds made the band wobble on the way to its place |
+| 2026-10-30 | the compositor writes its log to the file again | Hyprland 0.56 turned the file log off by default, so the diagnostics of the reap patch never reached the file and the reaping could not be checked |
 
 ## Journal
 
 Newest first.
+
+### 2026-10-30 — the reap diagnostics reach the log (agent session, Master live)
+
+- **Context**: Master asked to read the log and see what the workspace
+  reaping code had to say. The reap patch writes a debug line for every
+  decision it takes - "reap: workspace id N is still the active one",
+  "reap: workspace id N still holds M windows", "reaping empty workspace
+  id N". None of them was ever in the log.
+- **The cause**: Hyprland 0.56 does not write the compositor log to the
+  file by default. The option `debug.disable_logs` is true out of the
+  box (src/config/values/ConfigValues.cpp:629), and the logger sets
+  `m_logsEnabled = !*PDISABLELOGS` (src/debug/log/Logger.cpp:48). Every
+  message the compositor itself produces is dropped before it reaches
+  the file (src/debug/log/Logger.cpp:15).
+  - The file was not empty, which is what made it look healthy. The
+    input backend writes through a separate connection to the raw
+    logger, so its lines arrive regardless of the option: 69,909
+    aquamarine lines against 18 compositor lines.
+  - The 18 compositor lines are exactly the ones from the start of the
+    session, up to "Creating the AsyncResourceGatherer!". They are the
+    messages written before `Log::logger->initCallbacks()` runs
+    (src/Compositor.cpp:298), which is where the option is read the
+    first time and the logging is switched off.
+  - The same option also drops the timestamps
+    (`debug.disable_time`, also true by default), so the log had no
+    time information either.
+  - The patched compositor was running, and its binary does hold the
+    reap messages. The code was there; the logger threw the output away.
+- **The fix**: the Lua config sets `debug.disable_logs = false` and
+  `debug.disable_time = false`. The option is read again when the config
+  is reloaded, so a reload is enough for the change to take effect on a
+  running compositor. The reap messages are debug messages, so they need
+  the debug level of the log; there is no quieter switch for them.
+- **Verification**:
+  - the luajit syntax gate passes;
+  - `hyprland --verify-config` reports "config ok" for the new config,
+    and the same check on a copy with a misspelled key reports
+    "unknown config key 'debug.disable_logsXX'", so the check really
+    reads the keys;
+  - the toplevel build is green, and the config in the build output
+    holds the new debug block;
+  - the compositor of the new build carries both patches (the reap
+    messages and the workspace strip bindings).
+- **Gate (Master)**: rebuild and relog (the compositor changed), then
+  switch a workspace and check the log:
+  `grep "reap:" /run/user/1000/hypr/*/hyprland.log`. The reap lines
+  have to appear now. The aquamarine lines stay in the same file, so
+  grep for the text and not for the line number.
+- **Still open**: the aquamarine lines fill the file (11 MB in one
+  session, 49 MB in the log directory of the tmpfs). The input backend
+  writes them at the debug level and there is no option for it; the
+  only way to quiet them is a patch of the compositor or of aquamarine.
+  The reaping can be read with grep in the meantime.
 
 ### 2026-10-29 — the swipe settles in one motion and the band crosses the monitors (agent session, Master live)
 

@@ -288,6 +288,15 @@ UI, weather widget (geoclue2 present).
   features silently degrade.
 - Mouse speed scale differs between GNOME and Hyprland; tune by feel.
 - Do not add KDE Frameworks deps.
+- Hyprland 0.56 does not write the compositor log to the file by default:
+  `debug.disable_logs` is true out of the box, so the logger drops every
+  message the compositor produces. The file still looks alive, because
+  the input backend writes through a separate connection to the raw
+  logger. The only compositor lines in a session are the ones from the
+  start, before the option is read the first time. Set
+  `debug.disable_logs = false` (and `debug.disable_time = false` for
+  timestamps) in the config when a compositor diagnostic has to be read.
+  Found while reading the log for the reap patch.
 - `hyprpolkitagent` also ships D-Bus activation in the package, but the HM
   service is the deterministic path.
 - **swww is renamed to awww in nixpkgs** (binaries awww / awww-daemon); use `awww`, not `swww`.
