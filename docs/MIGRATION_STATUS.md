@@ -49,10 +49,24 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-10-29 | the workspace offset and the window move share one animation curve | both run at the same time during a switch and are added together, so two different speeds made the band wobble on the way to its place |
 | 2026-10-30 | the compositor writes its log to the file again | Hyprland 0.56 turned the file log off by default, so the diagnostics of the reap patch never reached the file and the reaping could not be checked |
 | 2026-10-31 | retire the 0.56.2 reap patch for Hyprland 0.57 | the 0.57 workspace registry holds weak references, and only the active workspace, the windows and the persistent flag hold strong ones, so a demoted empty workspace is destroyed by refcount without help |
+| 2026-10-31 | manim comes from nixpkgs unstable, not stable | stable 0.20.1 fails its image tests under the stable Pillow 13 and is not cached, so the toplevel build stops on it; unstable 0.22.1 carries a curated disabled-test list and is served prebuilt |
 
 ## Journal
 
 Newest first.
+
+### 2026-10-31 — manim comes from nixpkgs unstable (agent session)
+
+- **Context**: the stable input's manim 0.20.1 fails two image tests
+  under the stable Pillow 13 (`ValueError: Invalid mode for data type`),
+  so Hydra does not cache it and the toplevel build stops on manim.
+- **Change**: `users/retblast/pkgs/default.nix` takes `manim` from the
+  unstable `pkgs` set (0.22.1) instead of `stable.manim` (0.20.1). The
+  unstable package has a curated `disabledTests` list and builds on
+  Python 3.14.
+- **Verification**: the package is a pure cache fetch (67 paths,
+  110.6 MiB, `python3.14-manim-0.22.1`, no build); the full toplevel
+  then builds green (`nixos-system-Taihou-26.11.20261030.1c89083`).
 
 ### 2026-10-31 — patches rebased to Hyprland 0.57.0 and gamescope 3.17.0 (agent session)
 
@@ -1427,7 +1441,10 @@ came from complaint 2.
   build with the new patches (hyprland 0.57.0, gamescope 3.17.0);
   `Hyprland --verify-config` reports "config ok" on the repository Lua
   config; the `hl.ws` probe passes and its negative control fails. The
-  toplevel build is blocked by the unrelated manim test failures.
+  toplevel build was blocked by the unrelated manim test failures.
+- 2026-10-31 manim switch: `packages.manim` is a pure cache fetch
+  (`python3.14-manim-0.22.1`, no build), and the toplevel build is green
+  (`nixos-system-Taihou-26.11.20261030.1c89083`).
 
 ## Pending runtime gate (Master)
 
@@ -1454,22 +1471,18 @@ the daemon keeps it until logout even without the switch.
 
 1. Master: switch gate (fuzzel border + prompt, tray centering, gesture
    persistence, dconf trim live). The switch also tests the 0.57 strip
-   patch (swipe across monitors, settle animation) and the reap
-   behavior without the retired patch.
-2. manim decision (Master): the toplevel build fails on two
-   `python3.13-manim-0.20.1` image tests under the bumped
-   nixpkgs-stable. Options: disable manim's tests, pin the stable input,
-   or leave it until the image path is checked at runtime.
-3. Accents diagnostic (Master): what is pressed and what appears — dead
+   patch (swipe across monitors, settle animation), the reap behavior
+   without the retired patch, and manim 0.22.1.
+2. Accents diagnostic (Master): what is pressed and what appears — dead
    key ´ then vowel, or RightAlt+letter (keyd turns a rightalt tap into
    `>`)? Fix follows from that: keyd tweak or kb_variant change.
-4. Batch 4 exit criteria: exercise the never-verified parity items
+3. Batch 4 exit criteria: exercise the never-verified parity items
    (Steam/gamescope, waydroid, virt-manager polkit, Bitwarden keyring
    unlock, MTP/trash in Nautilus) — needs Master at the machine.
-5. Batch 6 (future): custom greeter (fingerprint), overview (unlocks the
+4. Batch 6 (future): custom greeter (fingerprint), overview (unlocks the
    3-finger-up gesture), dynamic wallpaper->palette theming, custom lock
    UI, weather widget (geoclue2 present).
-6. Session-keepalive: the 8h inhibit lock from 2026-10-13 ~15:10 has
+5. Session-keepalive: the 8h inhibit lock from 2026-10-13 ~15:10 has
    expired by now; start a fresh one for overnight runs if asked.
 
 ## Open questions

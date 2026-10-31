@@ -14,7 +14,7 @@
 
     # misc
     libnotify
-    stable.manim
+    manim
 
     # AI
     whisperx
