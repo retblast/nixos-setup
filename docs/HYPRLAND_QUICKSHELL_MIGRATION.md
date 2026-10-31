@@ -297,6 +297,17 @@ UI, weather widget (geoclue2 present).
   `debug.disable_logs = false` (and `debug.disable_time = false` for
   timestamps) in the config when a compositor diagnostic has to be read.
   Found while reading the log for the reap patch.
+- Hyprland 0.57 reaps workspaces by reference counting. The workspace
+  registry holds weak references; only the active workspace, the windows
+  and the persistent flag hold strong ones. An emptied, demoted
+  workspace is destroyed right away, so no reap patch is needed.
+- Hyprland 0.57 `shouldRenderWindow` returns early when
+  `presentation().visibleOnMonitor()` fails, and that check uses the
+  un-offset box. A renderer patch that shows a workspace on another
+  monitor must run before this check. The workspace query also changed:
+  `query().numbered(SWorkspaceNumberedID{...})` for numbers and
+  `query().input(...)` for names; `query().id()` and `query().string()`
+  are gone.
 - `hyprpolkitagent` also ships D-Bus activation in the package, but the HM
   service is the deterministic path.
 - **swww is renamed to awww in nixpkgs** (binaries awww / awww-daemon); use `awww`, not `swww`.

@@ -1,17 +1,12 @@
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index b64d459..fe6d156 100644
+index 0c2a768..026f646 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -7266,11 +7266,31 @@ void update_wayland_res(CommitDoneList_t *doneCommits, steamcompmgr_win_t *w, Re
- 	bool already_exists = false;
- 	for ( const auto& existing_commit : w->commit_queue )
- 	{
--		if (existing_commit->buf == buf)
-+		if ( existing_commit->buf == buf )
+@@ -8532,7 +8532,27 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
  			already_exists = true;
  	}
  
--	if ( already_exists && !reslistentry.feedback && reslistentry.presentation_feedbacks.empty() )
+-	if ( already_exists && !reslistentry.feedback && reslistentry.presentation_feedbacks.empty() && !reslistentry.present_timing.serial )
 +	// Committing the same buffer again is not necessarily an empty/no-op commit.
 +	// It may carry damage, explicit sync state, or presentation metadata that must
 +	// be imported and attached to the commit below. Only discard truly empty
@@ -19,8 +14,8 @@ index b64d459..fe6d156 100644
 +	const bool bHasPresentationState =
 +		reslistentry.feedback ||
 +		!reslistentry.presentation_feedbacks.empty() ||
-+		reslistentry.present_id.has_value() ||
-+		reslistentry.desired_present_time != 0 ||
++		reslistentry.present_timing.serial.has_value() ||
++		reslistentry.present_timing.target != 0 ||
 +		reslistentry.fifo;
 +
 +	const bool bHasSyncState =

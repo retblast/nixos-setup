@@ -1,8 +1,8 @@
 diff --git a/src/animation/WorkspaceAnimationController.cpp b/src/animation/WorkspaceAnimationController.cpp
-index 9d69587..889e14e 100644
+index 1dd3b30..5cfdd08 100644
 --- a/src/animation/WorkspaceAnimationController.cpp
 +++ b/src/animation/WorkspaceAnimationController.cpp
-@@ -23,6 +23,14 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+@@ -24,6 +24,14 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
  
      const bool IN = type == ANIMATION_TYPE_IN;
  
@@ -15,9 +15,9 @@ index 9d69587..889e14e 100644
 +    const bool CONTINUEFROMOFFSET = ws->m_forceRendering && ws->m_renderOffset->value() != Vector2D(0, 0);
 +
      if (!instant) {
-         const std::string ANIMNAME = std::format("{}{}", ws->m_isSpecialWorkspace ? "specialWorkspace" : "workspaces", IN ? "In" : "Out");
+         const std::string ANIMNAME = std::format("{}{}", ws->type() == ::Workspace::eWorkspaceType::SPECIAL ? "specialWorkspace" : "workspaces", IN ? "In" : "Out");
  
-@@ -79,12 +87,17 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+@@ -80,12 +88,17 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
  
      if (ANIMSTYLE.starts_with("slidefade")) {
          ws->m_alpha->setValueAndWarp(1.F);
@@ -38,7 +38,7 @@ index 9d69587..889e14e 100644
                  *ws->m_alpha        = 1.F;
                  *ws->m_renderOffset = Vector2D(0, 0);
              } else {
-@@ -94,8 +107,10 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+@@ -95,8 +108,10 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
              }
          } else {
              if (IN) {
@@ -51,7 +51,7 @@ index 9d69587..889e14e 100644
                  *ws->m_alpha        = 1.F;
                  *ws->m_renderOffset = Vector2D(0, 0);
              } else {
-@@ -105,10 +120,12 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+@@ -106,10 +121,12 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
              }
          }
      } else if (ANIMSTYLE == "fade") {
@@ -66,7 +66,7 @@ index 9d69587..889e14e 100644
              *ws->m_alpha = 1.F;
          } else {
              ws->m_alpha->setValueAndWarp(1.F);
-@@ -119,8 +136,10 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+@@ -120,8 +137,10 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
          ws->m_alpha->setValueAndWarp(1.F);
  
          if (IN) {
@@ -79,7 +79,7 @@ index 9d69587..889e14e 100644
          } else
              *ws->m_renderOffset = Vector2D(0.0, left ? -YDISTANCE : YDISTANCE);
      } else {
-@@ -128,10 +147,21 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+@@ -129,10 +148,21 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
          ws->m_alpha->setValueAndWarp(1.F);
  
          if (IN) {
@@ -104,12 +104,12 @@ index 9d69587..889e14e 100644
 +        }
      }
  
-     if (ws->m_isSpecialWorkspace) {
+     if (ws->type() == ::Workspace::eWorkspaceType::SPECIAL) {
 diff --git a/src/config/lua/bindings/LuaBindingsConfigRules.cpp b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
-index 8095b17..1b7ffd5 100644
+index 25b1c04..b4afe9f 100644
 --- a/src/config/lua/bindings/LuaBindingsConfigRules.cpp
 +++ b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
-@@ -1407,4 +1407,8 @@ void Internal::registerConfigRuleBindings(lua_State* L, CConfigManager* mgr) {
+@@ -1381,4 +1381,8 @@ void Internal::registerConfigRuleBindings(lua_State* L, CConfigManager* mgr) {
      Internal::setFn(L, "gesture", hlGesture);
      Internal::setFn(L, "curve", hlCurve);
      Internal::setFn(L, "animation", hlAnimation);
@@ -119,10 +119,10 @@ index 8095b17..1b7ffd5 100644
 +    Internal::registerStripBindings(L);
  }
 diff --git a/src/config/lua/bindings/LuaBindingsInternal.hpp b/src/config/lua/bindings/LuaBindingsInternal.hpp
-index 102ed7f..1c1bf80 100644
+index 86750d4..bbe6d5d 100644
 --- a/src/config/lua/bindings/LuaBindingsInternal.hpp
 +++ b/src/config/lua/bindings/LuaBindingsInternal.hpp
-@@ -208,6 +208,7 @@ namespace Config::Lua::Bindings::Internal {
+@@ -211,6 +211,7 @@ namespace Config::Lua::Bindings::Internal {
      void registerQueryBindings(lua_State* L);
      void registerNotificationBindings(lua_State* L);
      void registerConfigRuleBindings(lua_State* L, CConfigManager* mgr);
@@ -132,14 +132,13 @@ index 102ed7f..1c1bf80 100644
  }
 diff --git a/src/config/lua/bindings/LuaBindingsStrip.cpp b/src/config/lua/bindings/LuaBindingsStrip.cpp
 new file mode 100644
-index 0000000..58ebbb3
+index 0000000..f4cf207
 --- /dev/null
 +++ b/src/config/lua/bindings/LuaBindingsStrip.cpp
 @@ -0,0 +1,145 @@
 +#include "LuaBindingsInternal.hpp"
 +#include "Check.hpp"
 +
-+#include "../../../managers/input/InputManager.hpp"
 +#include "../../../render/Renderer.hpp"
 +#include "../../../state/MonitorState.hpp"
 +#include "../../../state/WorkspaceState.hpp"
@@ -165,11 +164,12 @@ index 0000000..58ebbb3
 +namespace {
 +    PHLWORKSPACE stripWorkspace(lua_State* L, int idx, const char* fn) {
 +        if (lua_isnumber(L, idx)) {
-+            const auto ws = State::workspaceState()->query().id(WORKSPACEID(lua_tointeger(L, idx))).run();
++            const auto id = static_cast<uint32_t>(lua_tointeger(L, idx));
++            const auto ws = State::workspaceState()->query().numbered(::Workspace::SWorkspaceNumberedID{id}).run();
 +            if (ws)
 +                return ws;
 +        } else if (lua_isstring(L, idx)) {
-+            const auto ws = State::workspaceState()->query().string(lua_tostring(L, idx)).run();
++            const auto ws = State::workspaceState()->query().input(lua_tostring(L, idx)).run();
 +            if (ws)
 +                return ws;
 +        }
@@ -282,18 +282,24 @@ index 0000000..58ebbb3
 +    lua_setfield(L, -2, "ws");
 +}
 diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
-index 249f084..7b7422a 100644
+index 4bbb606..949b24c 100644
 --- a/src/render/Renderer.cpp
 +++ b/src/render/Renderer.cpp
-@@ -259,6 +259,29 @@ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
-     if (pWindow->m_monitor == pMonitor)
-         return true;
+@@ -232,10 +232,39 @@ WP<Render::GL::CHyprOpenGLImpl> IHyprRenderer::glBackend() {
+ }
  
+ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
++    const auto PWINDOWWORKSPACE = pWindow->m_workspace;
++
 +    // Strip swipe: a workspace can be drawn on a monitor that does not
 +    // own it. The strip drag moves the render offset of the workspaces
 +    // in the strip, so a workspace that slides far enough overlaps the
 +    // neighbour monitor and has to be rendered there. Without this the
 +    // strip stops at the monitor border.
++    //
++    // This check comes before visibleOnMonitor: that test uses the
++    // window position without the render offset, so it cannot see the
++    // content that the strip has already moved across the border.
 +    if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->m_forceRendering) {
 +        const auto offset = PWINDOWWORKSPACE->m_renderOffset->value();
 +
@@ -304,7 +310,7 @@ index 249f084..7b7422a 100644
 +
 +            auto windowBox = pWindow->getFullWindowBoundingBox();
 +            windowBox.translate(offset);
-+            windowBox.translate(pWindow->m_floatingOffset);
++            windowBox.translate(pWindow->presentation().floatingOffset());
 +
 +            const CBox monitorBox = {pMonitor->m_position, pMonitor->m_size};
 +            if (!windowBox.intersection(monitorBox).empty())
@@ -312,51 +318,71 @@ index 249f084..7b7422a 100644
 +        }
 +    }
 +
-     if ((!pWindow->m_workspace || !pWindow->m_workspace->isVisible()) && pWindow->m_monitor != pMonitor)
+     if (!pWindow->presentation().visibleOnMonitor(pMonitor))
          return false;
  
-@@ -1183,6 +1206,44 @@ void IHyprRenderer::renderAllClientsForWorkspace(PHLMONITOR pMonitor, PHLWORKSPA
+-    if (!pWindow->m_workspace)
++    if (!PWINDOWWORKSPACE)
+         return false;
+ 
+     if (pWindow->m_state & WINDOW_STATE_PINNED)
+@@ -243,10 +272,9 @@ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
+ 
+     // if the window is being moved to a workspace that is not invisible, and the alpha is > 0.F, render it.
+     if (pWindow->presentation().movingFromMonitor() && pWindow->presentation().alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->isBeingAnimated() &&
+-        pWindow->presentation().alphaValue(WINDOW_ALPHA_MOVE_TO_WORKSPACE) > 0.F && pWindow->m_workspace && !pWindow->m_workspace->visible())
++        pWindow->presentation().alphaValue(WINDOW_ALPHA_MOVE_TO_WORKSPACE) > 0.F && !PWINDOWWORKSPACE->visible())
+         return true;
+ 
+-    const auto PWINDOWWORKSPACE = pWindow->m_workspace;
+     if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->m_monitor == pMonitor) {
+         if (PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated() || PWINDOWWORKSPACE->m_alpha->isBeingAnimated() || PWINDOWWORKSPACE->m_forceRendering)
+             return true;
+@@ -1276,6 +1304,47 @@ void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR
      else
-         renderWorkspaceWindows(pMonitor, pWorkspace, time);
+         renderWorkspaceWindows(ctx, pMonitor, pWorkspace, time, mode);
  
 +    // Strip swipe: a workspace of another monitor can slide over this
 +    // monitor. The strip drag moves the render offsets of the
 +    // workspaces, so the content of a neighbour workspace can overlap
-+    // this monitor and has to be drawn here.
-+    for (auto const& ws : State::workspaceState()->workspaces()) {
-+        const auto PWS = ws.lock();
-+        if (!PWS || PWS == pWorkspace)
-+            continue;
++    // this monitor and has to be drawn here. Only the monitor pass
++    // draws it: a workspace scene is built for one workspace only.
++    if (mode == eSceneMode::MONITOR) {
++        for (auto const& ws : State::Workspace::state()->workspaces()) {
++            const auto PWS = ws.lock();
++            if (!PWS || PWS == pWorkspace)
++                continue;
 +
-+        if (!PWS->m_forceRendering || PWS->m_alpha->value() <= 0.F)
-+            continue;
++            if (!PWS->m_forceRendering || PWS->m_alpha->value() <= 0.F)
++                continue;
 +
-+        const auto owner = PWS->m_monitor.lock();
-+        if (!owner)
-+            continue;
++            const auto owner = PWS->m_monitor.lock();
++            if (!owner)
++                continue;
 +
-+        // The active workspace of this monitor is drawn by the normal
-+        // path above. A workspace of the same monitor that is only
-+        // forced is drawn here: the neighbour of the strip lives on the
-+        // same screen when only one monitor is connected, and it has to
-+        // slide in from the outside while the strip moves.
-+        if (owner == pMonitor && PWS == pMonitor->m_activeWorkspace)
-+            continue;
++            // The active workspace of this monitor is drawn by the normal
++            // path above. A workspace of the same monitor that is only
++            // forced is drawn here: the neighbour of the strip lives on the
++            // same screen when only one monitor is connected, and it has to
++            // slide in from the outside while the strip moves.
++            if (owner == pMonitor && PWS == pMonitor->m_activeWorkspace)
++                continue;
 +
-+        const auto offset = PWS->m_renderOffset->value();
-+        if (offset.x == 0 && offset.y == 0)
-+            continue;
++            const auto offset = PWS->m_renderOffset->value();
++            if (offset.x == 0 && offset.y == 0)
++                continue;
 +
-+        const CBox contentBox = {owner->m_position + offset, owner->m_size};
-+        if (contentBox.intersection({pMonitor->m_position, pMonitor->m_size}).empty())
-+            continue;
++            const CBox contentBox = {owner->m_position + offset, owner->m_size};
++            if (contentBox.intersection({pMonitor->m_position, pMonitor->m_size}).empty())
++                continue;
 +
-+        if UNLIKELY (Fullscreen::controller()->hasFullscreen(PWS))
-+            renderWorkspaceWindowsFullscreen(pMonitor, PWS, time);
-+        else
-+            renderWorkspaceWindows(pMonitor, PWS, time);
++            if UNLIKELY (Fullscreen::controller()->hasFullscreen(PWS))
++                renderWorkspaceWindowsFullscreen(ctx, pMonitor, PWS, time, mode);
++            else
++                renderWorkspaceWindows(ctx, pMonitor, PWS, time, mode);
++        }
 +    }
 +
      // and then special
-     if UNLIKELY (pMonitor->m_specialDim->value() != 0.F) {
+     if UNLIKELY (mode == eSceneMode::MONITOR && pMonitor->m_specialDim->value() != 0.F) {
          CRectPassElement::SRectData data;

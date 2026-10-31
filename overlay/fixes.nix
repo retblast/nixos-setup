@@ -23,29 +23,22 @@ let
           ./patches/thermald-2.5.12-rapl-dual-path-sync.patch
         ];
       });
-      # 0.56.2 lost the empty-workspace reap: markInert() exists but
-      # nothing calls it, so emptied workspaces linger after focus-away
-      # and confuse the shell's workspace pill (no delete dispatcher
-      # exists in the Lua API). Restore it: tryReap() marks empty,
-      # non-special, non-persistent, non-active workspaces inert,
-      # called after a window leaves a workspace (unmap /
-      # moveToWorkspace, deferred) and by a debounced sweep on every
-      # workspace switch. The switch itself must not reap: the OUT
-      # animation and the user's slide pass still read the demoted
-      # workspace's id, and invalidating it mid-flight flips the
-      # animation direction (verified live 2026-10-19).
+      # 0.57 reaps empty workspaces without help: the workspace list
+      # holds weak references, and only the monitor's active workspace,
+      # the windows and the persistent flag hold strong ones. A
+      # workspace that is demoted empty is destroyed right away, so the
+      # 0.56.2 inert-workspace patch is gone with the old CWorkspace.
       #
       # The strip-swipe patch adds what a 1:1 workspace swipe across
       # monitors needs: Lua bindings for the render offset, the alpha
       # and the forced rendering of a workspace, plus the renderer rule
       # that draws a force-rendered workspace on every monitor its
       # offset box touches. Without the renderer rule the strip stops
-      # at the monitor border, because 0.56.2 draws a workspace only on
-      # the monitor that owns it.
+      # at the monitor border, because the compositor draws a workspace
+      # only on the monitor that owns it.
       hyprland = prev.hyprland.overrideAttrs (old: {
         patches = (old.patches or []) ++ [
-          ./patches/hyprland-0.56.2-reap-empty-workspaces.patch
-          ./patches/hyprland-0.56.2-strip-swipe.patch
+          ./patches/hyprland-0.57.0-strip-swipe.patch
         ];
       });
       # TODO: apply this as overlay somehow on flake.nix
@@ -104,7 +97,7 @@ let
       gamescope = prev.gamescope.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [
           # ./patches/gamescope-same-buffer-diagnostics.patch
-          ./patches/gamescope-same-buffer-fix.patch
+          ./patches/gamescope-3.17.0-same-buffer-fix.patch
         ];
       });
     });

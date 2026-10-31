@@ -48,10 +48,56 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-10-29 | the switch animation continues from the render offset of the strip drag | the switch animation warps the offset to the screen edge first, which threw the drag away: the content jumped to the edge and slid home from there |
 | 2026-10-29 | the workspace offset and the window move share one animation curve | both run at the same time during a switch and are added together, so two different speeds made the band wobble on the way to its place |
 | 2026-10-30 | the compositor writes its log to the file again | Hyprland 0.56 turned the file log off by default, so the diagnostics of the reap patch never reached the file and the reaping could not be checked |
+| 2026-10-31 | retire the 0.56.2 reap patch for Hyprland 0.57 | the 0.57 workspace registry holds weak references, and only the active workspace, the windows and the persistent flag hold strong ones, so a demoted empty workspace is destroyed by refcount without help |
 
 ## Journal
 
 Newest first.
+
+### 2026-10-31 — patches rebased to Hyprland 0.57.0 and gamescope 3.17.0 (agent session)
+
+- **Context**: Master's flake update moved Hyprland 0.56.2 to 0.57.0
+  and gamescope 3.16.31 to 3.17.0. The old patches do not apply to the
+  new sources, and the running `nixos-rebuild --keep-going boot` ended
+  without updating the boot profile (it stayed on system-132).
+- **Hyprland 0.57 rewrite**: `CWorkspace` became
+  `Workspace::IAbstractWorkspace` with `CHLWorkspace` /
+  `CRegularWorkspace`, and the files moved from `src/desktop/` to
+  `src/workspace/`. `markInert()` and `tryReap()` are gone. The
+  workspace registry now holds weak references; only the monitor's
+  active workspace, the windows and the persistent flag hold strong
+  ones. An emptied workspace is destroyed by refcount, so the reap
+  patch is retired. `regularWorkspace` keeps `m_selfPersistent` for
+  persistent workspaces only.
+- **Strip patch rebase**: the animation guards are unchanged. The
+  binding file re-resolves the workspace through the new query API
+  (`State::workspaceState()->query().numbered(SWorkspaceNumberedID)` for
+  numbers, `.input()` for strings). The renderer patch uses `type()`,
+  `presentation().floatingOffset()` and the `eSceneMode` renderer
+  arguments, and it runs the strip block before the new
+  `presentation().visibleOnMonitor(pMonitor)` early return. The scene
+  loop is limited to `eSceneMode::MONITOR` and locks the weak workspace
+  references. CMake globs `src/*.cpp`, so the new
+  `LuaBindingsStrip.cpp` needs no build-file edit.
+- **Gamescope patch rebase**: the same-buffer block moved to
+  `src/steamcompmgr.cpp:8528-8547`. The guard now also keeps the
+  commit when it carries a `present_timing` serial, a fifo
+  acquire/release point or presentation feedback, and it discards only
+  when the commit has no damage.
+- **Verification**:
+  - `nix build .#nixosConfigurations.Taihou.pkgs.gamescope` is green;
+  - `nix build .#nixosConfigurations.Taihou.pkgs.hyprland` is green;
+  - `Hyprland --verify-config` on the repository Lua config reports
+    "config ok";
+  - a probe config asserts that all five `hl.ws` functions exist, and a
+    negative control fails as expected, so the binding is registered.
+- **Toplevel build is still red, unrelated**: `python3.13-manim-0.20.1`
+  fails two image tests with "Invalid mode for data type" under the
+  bumped nixpkgs-stable (Pillow 13.0.0, numpy 2.4.4). The patches do
+  not touch manim. It is left for a separate decision.
+- **Not committed**: `flake.lock` and
+  `users/retblast/pkgs/media/production.nix` are Master's uncommitted
+  changes.
 
 ### 2026-10-30 — the reap diagnostics reach the log (agent session, Master live)
 
@@ -1377,6 +1423,11 @@ came from complaint 2.
   bound to graphical-session.target (chained from hyprland-session.target).
 - qmllint with Qt+Quickshell import paths: 0 errors in all 10 QML files.
 - fish scripts (screenshot-region, screenshot-full, clipboard-pick) in closure.
+- 2026-10-31 patch rebase: `packages.gamescope` and `packages.hyprland`
+  build with the new patches (hyprland 0.57.0, gamescope 3.17.0);
+  `Hyprland --verify-config` reports "config ok" on the repository Lua
+  config; the `hl.ws` probe passes and its negative control fails. The
+  toplevel build is blocked by the unrelated manim test failures.
 
 ## Pending runtime gate (Master)
 
@@ -1402,17 +1453,23 @@ the daemon keeps it until logout even without the switch.
 ## Next actions
 
 1. Master: switch gate (fuzzel border + prompt, tray centering, gesture
-   persistence, dconf trim live).
-2. Accents diagnostic (Master): what is pressed and what appears — dead
+   persistence, dconf trim live). The switch also tests the 0.57 strip
+   patch (swipe across monitors, settle animation) and the reap
+   behavior without the retired patch.
+2. manim decision (Master): the toplevel build fails on two
+   `python3.13-manim-0.20.1` image tests under the bumped
+   nixpkgs-stable. Options: disable manim's tests, pin the stable input,
+   or leave it until the image path is checked at runtime.
+3. Accents diagnostic (Master): what is pressed and what appears — dead
    key ´ then vowel, or RightAlt+letter (keyd turns a rightalt tap into
    `>`)? Fix follows from that: keyd tweak or kb_variant change.
-3. Batch 4 exit criteria: exercise the never-verified parity items
+4. Batch 4 exit criteria: exercise the never-verified parity items
    (Steam/gamescope, waydroid, virt-manager polkit, Bitwarden keyring
    unlock, MTP/trash in Nautilus) — needs Master at the machine.
-4. Batch 6 (future): custom greeter (fingerprint), overview (unlocks the
+5. Batch 6 (future): custom greeter (fingerprint), overview (unlocks the
    3-finger-up gesture), dynamic wallpaper->palette theming, custom lock
    UI, weather widget (geoclue2 present).
-5. Session-keepalive: the 8h inhibit lock from 2026-10-13 ~15:10 has
+6. Session-keepalive: the 8h inhibit lock from 2026-10-13 ~15:10 has
    expired by now; start a fresh one for overnight runs if asked.
 
 ## Open questions
