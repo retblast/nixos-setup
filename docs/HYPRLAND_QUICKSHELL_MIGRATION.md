@@ -771,6 +771,14 @@ UI, weather widget (geoclue2 present).
   launching anything; `hyprctl keyword <setting> <value>` changes
   settings on the live session (lost on reload — by design, good for
   experiments).
+- **The strip force-render flag does not survive the commit**: the
+  workspace switch animation moves the outgoing workspace one screen
+  width away and leaves its render offset there. The strip renderer
+  draws a force-rendered workspace on every monitor its offset box
+  touches, so a workspace that keeps the flag after the hand-off shows
+  up as a ghost window on the neighbouring workspace. Clear the flag
+  after `slideStrip()` has started the animation; keep the offsets,
+  the animation is using them.
 
 ## References
 

@@ -654,6 +654,24 @@ local function stripCommit(drag)
 		end
 	end
 	slideStrip(drag.step)
+	-- The switch animation moves the outgoing workspaces one screen
+	-- width away and leaves the render offset there. A workspace that
+	-- is still force-rendered is then drawn on the monitor its offset
+	-- box touches, which is the neighbouring screen: a stale window
+	-- appears on the wrong workspace. Drop the flag after the hand-off.
+	-- The offsets stay, the compositor is already animating them home.
+	local function release(id)
+		local s = tostring(id)
+		if hl.get_workspace(s) then
+			hl.ws.force_render(s, false)
+		end
+	end
+	for i = 1, #drag.ids do
+		release(drag.ids[i])
+	end
+	for _, nb in ipairs(drag.neighbours) do
+		release(nb.id)
+	end
 end
 
 hl.gesture({

@@ -50,10 +50,45 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-10-30 | the compositor writes its log to the file again | Hyprland 0.56 turned the file log off by default, so the diagnostics of the reap patch never reached the file and the reaping could not be checked |
 | 2026-10-31 | retire the 0.56.2 reap patch for Hyprland 0.57 | the 0.57 workspace registry holds weak references, and only the active workspace, the windows and the persistent flag hold strong ones, so a demoted empty workspace is destroyed by refcount without help |
 | 2026-10-31 | manim comes from nixpkgs unstable, not stable | stable 0.20.1 fails its image tests under the stable Pillow 13 and is not cached, so the toplevel build stops on it; unstable 0.22.1 carries a curated disabled-test list and is served prebuilt |
+| 2026-11-01 | the strip commit clears the force-render flag after the compositor hand-off | the switch animation parks the outgoing workspace one screen away; a still-forced workspace is drawn on any monitor its offset box touches, which showed a window on the wrong workspace after a gesture |
 
 ## Journal
 
 Newest first.
+
+### 2026-11-01 — strip commit drops the force-render flag (agent session, Master live)
+
+- **Context**: after the 0.57 switch, Master reported that workspace 2,
+  reachable on demand between 1 and 3, showed a Ptyxis window at the
+  wrong position when he swiped onto it. The workspace is not in the
+  compositor list while he is away from it, so the pill row showed the
+  four real workspaces (1, 3, 4, 5) and grew to five while he was on 2.
+- **Diagnosis**: the gesture sets `hl.ws.force_render(true)` and a
+  render offset on every workspace of the strip. `stripCommit` reset
+  only the neighbour behind the strip; the strip ids and the neighbour
+  in front kept the flag. The switch animation moves the outgoing
+  workspace one screen width away and leaves `m_renderOffset` there.
+  The patched renderer draws any force-rendered workspace on every
+  monitor its offset box touches, so the outgoing workspace appeared
+  as a second window on the neighbouring workspace. A live repro
+  (simulated drag offsets plus the commit through `hyprctl eval`)
+  showed the ghost at 150 ms and still at 1.9 s; clearing the flag
+  removed it at once.
+- **Change**: `stripCommit` clears `force_render` for the strip ids and
+  for the neighbours after `slideStrip()` returns. The offsets stay;
+  the compositor is already animating them. `stripRelease` already
+  cleared the flag on a cancelled drag.
+- **Verification**: the live repro with the cleanup shows no ghost
+  after the animation; the `luajit -bl` gate passes on the repository
+  file and on the generated HM file; the HM files artifact builds
+  (`0fsqlv34fqdhrs8020n6pilazpnp06n6-home-manager-files`). The full
+  toplevel build is blocked by the uncommitted `flake.lock` update
+  (vscode extensions), not by this change; the running session still
+  uses the previous generation until the next switch.
+- **Pill row**: the four-pill row is the real set; workspace 2 exists
+  only while it is active, so the pill inserts it between 1 and 3 and
+  removes it on leave. That is the refcount reaping, not a stale
+  entry. Whether the row should reserve the gap is left to Master.
 
 ### 2026-10-31 — manim comes from nixpkgs unstable (agent session)
 
@@ -1471,8 +1506,9 @@ the daemon keeps it until logout even without the switch.
 
 1. Master: switch gate (fuzzel border + prompt, tray centering, gesture
    persistence, dconf trim live). The switch also tests the 0.57 strip
-   patch (swipe across monitors, settle animation), the reap behavior
-   without the retired patch, and manim 0.22.1.
+   patch (swipe across monitors, settle animation, no ghost after the
+   commit fix), the reap behavior without the retired patch, and manim
+   0.22.1.
 2. Accents diagnostic (Master): what is pressed and what appears — dead
    key ´ then vowel, or RightAlt+letter (keyd turns a rightalt tap into
    `>`)? Fix follows from that: keyd tweak or kb_variant change.
@@ -1492,3 +1528,7 @@ the daemon keeps it until logout even without the switch.
 - Mouse/touchpad feel: sensitivity -0.7 is a starting point; tune live.
 - Keyboard bind `CTRL ALT, ntilde`: verify at runtime; fallback is
   `code:` bind if the keysym name does not resolve.
+- Workspace pill reflow: the on-demand workspace (e.g. 2 between 1 and
+  3) is shown only while it is active, so the row grows and shrinks.
+  Keep the pill tied to the existing workspaces, or reserve a stable
+  slot for the empty id?
