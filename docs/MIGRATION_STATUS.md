@@ -51,10 +51,61 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-10-31 | retire the 0.56.2 reap patch for Hyprland 0.57 | the 0.57 workspace registry holds weak references, and only the active workspace, the windows and the persistent flag hold strong ones, so a demoted empty workspace is destroyed by refcount without help |
 | 2026-10-31 | manim comes from nixpkgs unstable, not stable | stable 0.20.1 fails its image tests under the stable Pillow 13 and is not cached, so the toplevel build stops on it; unstable 0.22.1 carries a curated disabled-test list and is served prebuilt |
 | 2026-11-01 | the strip commit clears the force-render flag after the compositor hand-off | the switch animation parks the outgoing workspace one screen away; a still-forced workspace is drawn on any monitor its offset box touches, which showed a window on the wrong workspace after a gesture |
+| 2026-11-01 | the workspace ids are renumbered when an empty workspace is removed | Master asked for the GNOME behaviour: the list stays packed from 1 to n. change_id renames the workspace object in place, so the windows, the tile layout and the monitor references travel with it and nothing moves on screen |
 
 ## Journal
 
 Newest first.
+
+### 2026-11-01 — dynamic workspace numbering, GNOME style (agent session, Master live)
+
+- **Context**: Master rejected the "keep the hole" and "reserve the slot"
+  options for the workspace pill. He wants the GNOME behaviour: when an
+  empty workspace is removed, the workspaces above it move down, so the
+  list stays packed from 1 to n.
+- **Why the compositor leaves holes**: Hyprland 0.57 destroys an empty,
+  demoted workspace by reference counting and leaves the ids of the
+  workspaces above it alone. The list was 1, 3, 4 after 2 died.
+- **The change**: `users/retblast/hm/hyprland.lua` renumbers the
+  workspace objects with `hl.dsp.workspace.change_id`. The object is
+  changed in place: the windows, the tile layout and the monitor
+  references travel with it, so nothing moves on screen and no switch
+  animation runs. The list is walked from the bottom up, because
+  `change_id` refuses a target id that is still taken and every earlier
+  entry has moved below the current one by then.
+- **The timing**: a removal can happen inside a strip slide or inside the
+  fullscreen isolation, and both own the ids while they run. The pass is
+  deferred with `hl.timer` (300 ms), it is skipped while a strip gesture
+  runs, and it is skipped while the fullscreen isolation holds its
+  intentional hole. The unfullscreen and close paths schedule a new
+  pass. The pass normalizes the current set of workspaces, not the
+  workspace that was removed, so a stale or repeated event is harmless.
+  A pass also runs at load, so a reload repairs an old list.
+- **The Quickshell patch**: Quickshell 0.3.2 does not handle the
+  `changeworkspaceid` event, so its workspace model would keep the old
+  id, and the next `createworkspacev2` at that name would corrupt the
+  entry. `overlay/patches/quickshell-0.3.2-changeworkspaceid.patch`
+  applies the event to the model, and `overlay/fixes.nix` adds the patch
+  to the package. The patched model was verified against the running
+  compositor: a headless second instance followed a workspace from 3 to
+  6 and back to 3, and the compositor was left in its original state.
+- **Trap found while writing it**: the Lua `id` field of a renamed
+  workspace is nil, not a number. The comparison `ws.id > 0` raises an
+  error inside the callback. The filter tests the field first.
+- **Verification**: the `luajit -bl` gate passes on the repository file
+  and on the generated HM file; the patched quickshell builds and the
+  event string is in the binary
+  (`rknlnmvnc8074jxm9ns65w3g24x4y56c-quickshell-0.3.2`, the package the
+  unit starts); the HM files artifact builds
+  (`wsprhpz0w1kb69zzz0m21x77xk4ain0d-home-manager-files`); the full
+  toplevel build is green
+  (`swmmzi4vs63725227c1kalx20dpm108k-nixos-system-Taihou-26.11.20261030.1c89083`)
+  and it carries the patched shell and the new config.
+- **Gate (Master)**: the next switch installs the patched quickshell and
+  the new config together. The config must not be reloaded on its own
+  before the patched shell runs: the old shell ignores
+  `changeworkspaceid` and its model goes stale. After the switch the
+  list is 1, 2, 3, 4 and stays packed, and the pill row keeps its shape.
 
 ### 2026-11-01 — strip commit drops the force-render flag (agent session, Master live)
 
@@ -88,7 +139,8 @@ Newest first.
 - **Pill row**: the four-pill row is the real set; workspace 2 exists
   only while it is active, so the pill inserts it between 1 and 3 and
   removes it on leave. That is the refcount reaping, not a stale
-  entry. Whether the row should reserve the gap is left to Master.
+  entry. Master asked for the GNOME behaviour instead: the ids are
+  renumbered so the list stays packed. See the next entry.
 
 ### 2026-10-31 — manim comes from nixpkgs unstable (agent session)
 

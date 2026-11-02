@@ -1,0 +1,30 @@
+--- a/src/wayland/hyprland/ipc/connection.cpp
++++ b/src/wayland/hyprland/ipc/connection.cpp
+@@ -452,6 +452,27 @@
+ 		                        << (*workspaceIter)->bindableName().value() << "to" << name;
+ 
+ 		(*workspaceIter)->bindableName().setValue(name);
++	} else if (event->name == "changeworkspaceid") {
++		auto args = event->parseView(2);
++		auto oldId = QString::fromUtf8(args.at(0));
++		auto newId = QString::fromUtf8(args.at(1));
++
++		const auto& mList = this->mWorkspaces.valueList();
++
++		auto workspaceIter = std::ranges::find_if(mList, [&](HyprlandWorkspace* m) {
++			return m->bindableAddress().value() == oldId;
++		});
++
++		if (workspaceIter == mList.end()) return;
++
++		auto* workspace = *workspaceIter;
++		auto name = workspace->bindableName().value();
++
++		qCDebug(logHyprlandIpc) << "Workspace with address" << oldId << "changed id to" << newId;
++
++		// The workspace keeps its custom name; an unnamed workspace takes the new id
++		// as its name. The id property follows the address binding.
++		workspace->updateInitial(newId, name == oldId ? newId : name);
+ 	} else if (event->name == "fullscreen") {
+ 		if (auto* workspace = this->bFocusedWorkspace.value()) {
+ 			workspace->bindableHasFullscreen().setValue(event->data == "1");

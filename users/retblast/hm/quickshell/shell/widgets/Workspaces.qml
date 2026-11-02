@@ -10,9 +10,10 @@ Row {
     spacing: 4
 
     // One pill per existing workspace, ordered by id. No numbers: the
-    // compositor keeps the numbering packed (see hyprland.lua numeric
-    // binds) and destroys empty unfocused workspaces, so the pill
-    // count and order follow the real layout. A click focuses by id
+    // Lua config renumbers the workspaces when an empty one is
+    // removed, so the ids stay packed from 1 to n (see hyprland.lua).
+    // The Quickshell patch mirrors the compositor's
+    // changeworkspaceid event into the model. A click focuses by id
     // through the Lua-form dispatch (Lua config mode wraps raw IPC
     // dispatch arguments as Lua code, so legacy dispatcher strings
     // are syntax errors).

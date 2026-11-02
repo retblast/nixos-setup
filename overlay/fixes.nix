@@ -41,6 +41,15 @@ let
           ./patches/hyprland-0.57.0-strip-swipe.patch
         ];
       });
+      # Quickshell 0.3.2 does not handle Hyprland's changeworkspaceid
+      # event, which the dynamic workspace numbering uses. Without this
+      # patch the workspace model keeps the old id, and the next
+      # createworkspacev2 at that name corrupts the entry.
+      quickshell = prev.quickshell.overrideAttrs (old: {
+        patches = (old.patches or []) ++ [
+          ./patches/quickshell-0.3.2-changeworkspaceid.patch
+        ];
+      });
       # TODO: apply this as overlay somehow on flake.nix
       kwin-effects-better-blur-dx =
         inputs.kwin-effects-better-blur-dx.packages.${prev.stdenv.hostPlatform.system}.default;

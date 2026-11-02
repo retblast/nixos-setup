@@ -836,6 +836,9 @@ hl.gesture({
 -- TODO: support the same for vertical setups.
 local fullscreenOrigins = {}
 
+-- Filled in by the dynamic numbering section at the end of the file.
+local scheduleCompact
+
 -- The windows of a workspace.
 local function workspaceWindows(id)
 	local ws = hl.get_workspace(tostring(id))
@@ -960,9 +963,96 @@ hl.on("window.fullscreen", function(w)
 		shiftContentDown(origin.workspace + 2, maxWorkspaceId())
 		-- The strip goes back by one place.
 		advanceStrip(origin.monitor, -1)
+		-- The origin hole is closed now, but the moves above may have
+		-- left another gap; normalize once they are done.
+		scheduleCompact(150)
 	end
 end)
 
 hl.on("window.close", function(w)
+	local origin = fullscreenOrigins[w.address]
 	fullscreenOrigins[w.address] = nil
+	-- The origin hole of a shifted fullscreen is intentional only while
+	-- the window is fullscreen; close it now.
+	if origin and origin.shifted then
+		scheduleCompact(150)
+	end
 end)
+
+-- Dynamic workspace numbering, GNOME style.
+--
+-- The compositor reaps an empty workspace that is not active, which
+-- leaves a hole: 1, 3, 4, 5 after 2 dies. GNOME closes the hole: the
+-- workspaces above the removed one move down, so the list stays packed
+-- from 1 to n. Renumber the workspace objects in place with
+-- change_id. The windows, the tile layout and the monitor references
+-- travel with the object, so nothing moves on screen and no switch
+-- animation runs.
+--
+-- change_id refuses a target id that is still taken. Walk the list from
+-- the bottom up: every earlier entry has moved below the current one by
+-- the time its target is used, so the target is free.
+--
+-- Apply the numbering lazily. A removal can happen inside a strip slide
+-- or inside the fullscreen isolation, and both own the ids while they
+-- run. A short timer lets them finish first. The pass normalizes by the
+-- current set of workspaces, not by the workspace that was removed, so
+-- a stale or repeated event is harmless.
+local compactScheduled = false
+
+local function compactWorkspaces()
+	local ids = {}
+	for _, ws in ipairs(hl.get_workspaces()) do
+		-- A renamed workspace has no numbered id: the field is nil.
+		if ws.id and ws.id > 0 then
+			table.insert(ids, ws.id)
+		end
+	end
+	table.sort(ids)
+	for target, id in ipairs(ids) do
+		if id ~= target and not hl.get_workspace(tostring(target)) then
+			hl.dispatch(hl.dsp.workspace.change_id({ workspace = tostring(id), id = target }))
+		end
+	end
+end
+
+-- The fullscreen isolation leaves a hole on purpose: the origin
+-- workspace is emptied and reaped, and the content above it moves one
+-- id up until the window leaves fullscreen. Do not close that hole.
+local function fullscreenHoldsHole()
+	for _, origin in pairs(fullscreenOrigins) do
+		if origin.shifted then
+			return true
+		end
+	end
+	return false
+end
+
+scheduleCompact = function(delay)
+	if compactScheduled then
+		return
+	end
+	compactScheduled = true
+	hl.timer(function()
+		compactScheduled = false
+		if stripDrag then
+			-- The gesture owns the ids of the strip while it runs.
+			scheduleCompact(250)
+			return
+		end
+		if fullscreenHoldsHole() then
+			-- The hole is the fullscreen isolation. The unfullscreen
+			-- and close paths schedule another pass once it is gone.
+			return
+		end
+		compactWorkspaces()
+	end, { timeout = delay, type = "oneshot" })
+end
+
+hl.on("workspace.removed", function()
+	scheduleCompact(300)
+end)
+
+-- Normalize the workspaces that already exist, e.g. after a reload.
+-- On a fresh start the list is empty or already packed.
+scheduleCompact(300)

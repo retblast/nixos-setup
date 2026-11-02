@@ -779,6 +779,20 @@ UI, weather widget (geoclue2 present).
   up as a ghost window on the neighbouring workspace. Clear the flag
   after `slideStrip()` has started the animation; keep the offsets,
   the animation is using them.
+- **Quickshell 0.3.2 does not handle `changeworkspaceid`**: Hyprland
+  posts that event when the id of a workspace changes
+  (`hl.dsp.workspace.change_id`), but the 0.3.2 event handler ignores
+  it. The workspace model keeps the old id, and the next
+  `createworkspacev2` at that name corrupts the entry. The patch
+  `overlay/patches/quickshell-0.3.2-changeworkspaceid.patch` applies
+  the event to the model: it looks the workspace up by address and calls
+  `updateInitial` with the new id. The address of an unnamed workspace
+  is the id string, so the name follows the id; a renamed workspace
+  keeps its name.
+- **A renamed workspace has no numbered id**: the Lua `id` field is nil
+  for it, not a number. A comparison like `ws.id > 0` raises an error in
+  the middle of the callback and skips the rest of it. Test the field
+  before comparing it.
 
 ## References
 
