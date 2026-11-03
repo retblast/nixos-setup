@@ -608,9 +608,9 @@ local function stripApply(drag)
 	end
 end
 
--- Puts the workspaces back into their resting state. The animated
--- variant slides the content home, which is what a release below the
--- threshold does.
+-- Puts the workspaces back into their resting state. When animate is
+-- true, it animates the workspaces back home; when false, it resets
+-- everything instantly.
 local function stripRelease(drag, animate)
 	local function home(id)
 		if not hl.get_workspace(id) then
@@ -744,7 +744,7 @@ hl.gesture({
 				-- content stays where it is instead of showing the
 				-- workspace on the other side of the edge.
 				stripDrag = nil
-				stripRelease(drag, false)
+				stripRelease(drag, true)
 				return
 			end
 			drag.previous = drag.travel
@@ -764,6 +764,8 @@ hl.gesture({
 			stripDrag = nil
 			if not drag or drag.step == 0 then
 				if drag then
+					-- No real swipe: nothing committed, so animate
+					-- back home.
 					stripRelease(drag, true)
 				end
 				return
@@ -782,6 +784,8 @@ hl.gesture({
 			if math.abs(projected) >= STRIP_COMMIT_RATIO then
 				stripCommit(drag)
 			else
+				-- Cancelled swipe: nothing moved between monitors, so
+				-- the strip animates the workspaces back home.
 				stripRelease(drag, true)
 			end
 		end,
