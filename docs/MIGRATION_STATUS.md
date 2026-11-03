@@ -52,10 +52,48 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-10-31 | manim comes from nixpkgs unstable, not stable | stable 0.20.1 fails its image tests under the stable Pillow 13 and is not cached, so the toplevel build stops on it; unstable 0.22.1 carries a curated disabled-test list and is served prebuilt |
 | 2026-11-01 | the strip commit clears the force-render flag after the compositor hand-off | the switch animation parks the outgoing workspace one screen away; a still-forced workspace is drawn on any monitor its offset box touches, which showed a window on the wrong workspace after a gesture |
 | 2026-11-01 | the workspace ids are renumbered when an empty workspace is removed | Master asked for the GNOME behaviour: the list stays packed from 1 to n. change_id renames the workspace object in place, so the windows, the tile layout and the monitor references travel with it and nothing moves on screen |
+| 2026-11-02 | a cancelled swipe animates the strip back home | Master asked for it explicitly: the glide back is what makes the gesture feel good. An instant snap reads as a flicker, and the strip does not have to change anything to play it |
 
 ## Journal
 
 Newest first.
+
+### 2026-11-02 — the cancelled swipe glides back home (agent session, Master live)
+
+- **Context**: Master tested the strip swipe and reported two things.
+  First, a swipe that goes all the way still plays a switch animation,
+  even though the finger already brought the target workspace into
+  view. Second, a slight swipe that does not commit plays an animation
+  and then the windows of the current workspace disappear, and the
+  animated ones show up behind them. He asked for the animation to
+  play a delta, depending on how far the gesture went.
+- **What was wrong in the config**: the cancelled path called
+  `stripRelease(drag, true)`, which was correct, but the agent first
+  changed it to `stripRelease(drag, false)` to make the cancelled
+  gesture snap back instantly. Master rejected that immediately: the
+  glide back is the part that feels good. The change was reverted.
+- **The change**: every path that does not commit now animates the
+  workspaces back home, including the refused swipe at the end of the
+  list, which used to reset instantly. The two comments that described
+  the old behaviour were rewritten.
+- **The wrong turn was not kept in the history**: the instant-snap
+  commit was local and unpushed, so it was folded into the final commit
+  instead of leaving a commit that does the opposite of what Master
+  wants. The final commit is `5d81be8`, "hyprland: every cancelled
+  swipe animates the strip back home".
+- **The committed swipe still needs a live look**: the compositor patch
+  already lets the switch animation continue from the render offset of
+  the drag, so the animation covers only the distance the finger did
+  not travel. Master still sees a redundant animation on a full swipe.
+  The remaining candidates are the window layout animation of the
+  switched workspace and the switch of the second monitor of the strip.
+  That needs the new build in the live session, with the compositor
+  log at hand.
+- **Verification**: the `luajit -bl` gate passes on the repository file
+  and on the generated HM file; the HM files artifact builds
+  (`9diwb9z20la25sx0n2wsscxl27ldpwpj-home-manager-files`); the full
+  toplevel build is green
+  (`gjimm1a02r76zmlbbjd1mphxrqz9np86-nixos-system-Taihou-26.11.20261030.1c89083`).
 
 ### 2026-11-01 — dynamic workspace numbering, GNOME style (agent session, Master live)
 
