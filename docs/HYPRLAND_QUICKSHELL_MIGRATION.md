@@ -635,11 +635,36 @@ UI, weather widget (geoclue2 present).
   forced workspace that belongs to the monitor it is drawn on, except
   for the active one - the patch has to keep that exception, or the
   neighbour of a single screen is never drawn.
-- **The ends of the strip refuse a swipe**: the left end of the list
-  has no workspace before it, and the right end does not push an empty
-  workspace past the last populated one. The check lives in one place
-  (the same limits as the slide), so the drag is cancelled and the
-  content released at the end instead of showing a rubber band.
+- **The left end of the strip refuses a swipe**: there is no workspace
+  before the first one. The check lives in one place (the same limits
+  as the slide), so the drag is cancelled and the content released at
+  the end instead of showing a rubber band. The right end does not
+  refuse: it creates the next workspace.
+- **A swipe past the last workspace creates it**: the rule may not
+  leave an empty workspace in the middle of the band, so it looks at
+  the workspaces that stay in the band. With one monitor a forward
+  slide keeps nothing and creates the next workspace, the way GNOME
+  does. A rule that looks at the edge of the band instead blocks the
+  swipe that would fill that edge, so the forward swipe works only
+  once at the end of the list while the backward swipe always works.
+  The empty workspace that is left behind dies on its own: the 0.57
+  workspace registry holds weak references, and only the active
+  workspace, the windows and the persistent flag hold strong ones.
+- **The geometry of the band is in logical pixels**: the render offset
+  of a workspace is in logical pixels, but the width of the Lua monitor
+  object is the pixel size (`m_pixelSize`). The logical size is
+  `mon.mode.width` (or `mon.width / mon.scale`). Using the pixel size
+  makes the content travel faster than the finger on a scaled monitor
+  and puts the neighbour of the band in the wrong place.
+- **The neighbour of the band rests at the edge of the band**: its
+  offset zero is its own place on its own screen, so animating it to
+  zero slides it INTO the screen while the band glides back. The
+  release has to send it to the offset it has at the edge of the band,
+  which is off the screen. The forced rendering has to survive that
+  animation as well: without it the compositor draws the neighbour in
+  the normal pass, behind the apps of the current workspace, and the
+  slide looks like a switch animation in the background. The next
+  gesture clears the flag.
 - **A workspace switch warps the render offset**
   (`Animation::Workspace::startAnimation` in
   src/animation/WorkspaceAnimationController.cpp): the offset is set to

@@ -54,10 +54,68 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-11-01 | the workspace ids are renumbered when an empty workspace is removed | Master asked for the GNOME behaviour: the list stays packed from 1 to n. change_id renames the workspace object in place, so the windows, the tile layout and the monitor references travel with it and nothing moves on screen |
 | 2026-11-02 | a cancelled swipe animates the strip back home | Master asked for it explicitly: the glide back is what makes the gesture feel good. An instant snap reads as a flicker, and the strip does not have to change anything to play it |
 | 2026-11-02 | the layout of a workspace that changes monitor is prepared during the swipe | the switch recalculates the layout for the new monitor and refits the windows, so the content changes size while it lands. Preparing the layout for the destination during the swipe leaves the switch nothing to refit |
+| 2026-11-03 | a forward swipe past the last workspace creates the next one | the edge rule refused the forward slide when the right edge of the band was an empty workspace, so the forward swipe worked only once at the end of the list while the backward swipe always worked. GNOME creates the workspace, and the empty one that is left behind dies on its own |
+| 2026-11-03 | the neighbour of the band rests at the edge of the band | the release animated the neighbour to the offset zero, which is its own place on the screen, so it slid into the screen while the band glided back. The forced rendering was dropped in the same step, so the compositor drew the neighbour behind the apps of the current workspace |
+| 2026-11-03 | the geometry of the band uses logical pixels | the render offset of a workspace is in logical pixels, but the width of the monitor object is the pixel size. On a scaled monitor the content travelled a third faster than the finger and the neighbour sat in the wrong place |
 
 ## Journal
 
 Newest first.
+
+### 2026-11-03 — the forward swipe works at the end of the list, the neighbour parks at the edge (agent session, Master live)
+
+- **Context**: Master tested the strip swipe with the external monitor
+  unplugged (one monitor, the laptop panel) and reported that the
+  forward swipe does not switch the workspace while the backward swipe
+  does, and that at the end of the list the swipe plays the animation
+  of the other direction without switching anything. He also saw the
+  switch animation play behind the apps of the current workspace when
+  a swipe is too short to commit.
+- **What the log says**: the session log shows one monitor the whole
+  time (HDMI-A-1 has no CRTC, so the CRT never came up) and the
+  three-finger gestures of the test. The first forward swipe created
+  workspace 4 ("Creating workspace 4"), the next one created nothing:
+  the gesture was refused before the commit.
+- **Why the forward swipe was one-shot**: the edge rule refused the
+  forward slide when the right edge of the band was an empty workspace.
+  The first swipe at the end of the list creates exactly that
+  workspace, so the rule blocked the second one. The backward slide
+  has no such rule, hence the asymmetry. A refused gesture plays the
+  release animation, which glides the band back to the right: the
+  animation of the other direction, without a switch.
+- **The fix**: the rule looks at the workspaces that stay in the band.
+  A forward slide with one monitor keeps nothing, so it is always
+  allowed and creates the next workspace, the way GNOME does. The
+  empty workspace that is left behind is destroyed by the compositor on
+  its own (the 0.57 registry holds weak references).
+- **The neighbour behind the apps**: the release animated the render
+  offset of the neighbour to zero. Zero is the place of the neighbour
+  on its own screen, so the neighbour slid into the screen while the
+  band glided back. The forced rendering was dropped in the same step,
+  so the compositor drew the neighbour in the normal pass, behind the
+  apps of the current workspace. The neighbour now rests at the edge
+  of the band and keeps the forced rendering while it slides back, so
+  the compositor draws it in front, the way the strip patch draws the
+  forced workspaces.
+- **The units**: the geometry of the band used the pixel size of the
+  monitor while the render offset is in logical pixels. On the laptop
+  panel (1920x1200 at 1.333) the content travelled a third faster than
+  the finger and the commit threshold was at 53 % of the screen
+  instead of 40 %. The band now uses the logical size, so the content
+  follows the finger one to one, as the model says.
+- **Also fixed**: a commit that the slide refuses after all left the
+  render offsets where the finger had them, so the band stayed
+  displaced. The refused commit now plays the release like any other
+  cancellation.
+- **Verification**: `luajit -bl` passes on the repository file and on
+  the generated HM file; the HM files artifact builds
+  (`1dm2l1zmi2f7h8jv0vja4b5w7m7wsz2w-home-manager-files`); the full
+  toplevel build is green
+  (`adqaf2w5x7cwnmhf419jadi2y07y3kx8-nixos-system-Taihou-26.11.20261030.1c89083`).
+  The live gesture needs Master's look: the forward swipe at the end
+  of the list has to create a workspace every time, the neighbour has
+  to slide back in front of the apps, and the band has to follow the
+  finger one to one.
 
 ### 2026-11-02 — the strip prepares the layout of its destination (agent session, Master live)
 
@@ -1640,7 +1698,11 @@ the daemon keeps it until logout even without the switch.
    persistence, dconf trim live). The switch also tests the 0.57 strip
    patch (swipe across monitors, settle animation, no ghost after the
    commit fix), the reap behavior without the retired patch, and manim
-   0.22.1.
+   0.22.1. The strip needs a look with the 2026-11-03 fixes: the
+   forward swipe at the end of the list creates a workspace every time,
+   the neighbour slides back in front of the apps, and the band follows
+   the finger one to one (logical pixels now). The cross-monitor swipe
+   still needs the CRT plugged in.
 2. Accents diagnostic (Master): what is pressed and what appears — dead
    key ´ then vowel, or RightAlt+letter (keyd turns a rightalt tap into
    `>`)? Fix follows from that: keyd tweak or kb_variant change.

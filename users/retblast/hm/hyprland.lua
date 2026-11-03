@@ -248,16 +248,6 @@ local function stripBase(mons)
 	return nil
 end
 
-local function maxPopulatedId()
-	local maxId = 0
-	for _, ws in ipairs(hl.get_workspaces()) do
-		if ws.id > 0 and ws.windows > 0 and ws.id > maxId then
-			maxId = ws.id
-		end
-	end
-	return maxId
-end
-
 local function restoreFocus(name)
 	if name then
 		hl.dispatch(hl.dsp.focus({ monitor = name }))
@@ -325,21 +315,23 @@ local function slideUnit(delta)
 	restoreFocus(focused and focused.name or nil)
 end
 
--- The strip may push one empty workspace past the last populated one,
--- but not two: block the right slide when the current right edge is
--- already an empty workspace beyond every populated one.
+-- The strip must not keep an empty workspace in the middle of the band:
+-- a forward slide that would leave one behind is refused.
+--
+-- Only the workspaces that stay in the band count. A forward slide
+-- moves every workspace of the band one monitor to the left and takes
+-- a new one on the right, so with one monitor nothing stays and the
+-- slide is always allowed. That is the way GNOME works too: a swipe
+-- past the last workspace creates a new one, and the empty workspace
+-- that is left behind dies on its own.
 local function edgeBlocked(base, n)
-	local edge = base + n - 1
-	local maxPop = maxPopulatedId()
-	if maxPop == 0 or edge <= maxPop then
-		return false
-	end
-	for _, ws in ipairs(hl.get_workspaces()) do
-		if ws.id == edge then
-			return ws.windows == 0
+	for i = 1, n - 1 do
+		local ws = hl.get_workspace(tostring(base + i))
+		if ws and ws.windows == 0 then
+			return true
 		end
 	end
-	return true
+	return false
 end
 
 local function slideStrip(delta)
@@ -358,10 +350,10 @@ local function slideStrip(delta)
 end
 
 -- Can the strip move one step in this direction? The same limits as
--- the slide: the left edge of the list is the end, and the right edge
--- refuses to push an empty workspace past the last populated one.
--- A swipe past the end is refused instead of showing a rubber band,
--- the way GNOME refuses it.
+-- the slide: the left edge of the list is the end, and the band may
+-- not keep an empty workspace in the middle. A swipe past the end of
+-- the list is not refused: it creates the next workspace, the way
+-- GNOME does it.
 local function stripCanSlide(delta)
 	local mons = monitorsByPosition()
 	local base = stripBase(mons)
@@ -488,10 +480,28 @@ local STRIP_FLICK_PROJECTION = 0.997 / (1 - 0.997) / 1000
 -- keeps the strip working: the refit at the switch stays.
 local canPrepareLayout = hl.ws ~= nil and hl.ws.prepare_layout ~= nil
 
+-- The width of a monitor in logical pixels. The render offset of a
+-- workspace is in logical pixels, so the geometry of the strip has to
+-- use the logical size too. The width field of the monitor object is
+-- the pixel size, which is bigger on a scaled monitor: using it makes
+-- the content travel faster than the finger and puts the neighbour of
+-- the strip in the wrong place.
+local function stripMonitorWidth(mon)
+	local mode = mon.mode
+	if mode and mode.width and mode.width > 0 then
+		return mode.width
+	end
+	local scale = mon.scale or 1
+	if mon.width and scale > 0 then
+		return math.floor(mon.width / scale)
+	end
+	return nil
+end
+
 -- Pixels per touchpad unit on this monitor. A full screen width is a
 -- full swipe of STRIP_SWIPE_UNITS units.
 local function stripPixelsPerUnit(mon)
-	local width = mon.width
+	local width = stripMonitorWidth(mon)
 	if not width or width <= 0 then
 		return nil
 	end
@@ -560,7 +570,11 @@ end
 -- The next neighbour slides in at the right edge of the strip. The
 -- previous one has to clear the strip: it sits one screen to the left
 -- of the left edge, so it never covers the content of the strip.
-local function stripNeighbourOffset(drag, nb)
+--
+-- The travel is a parameter: the drag moves the neighbour with the
+-- band, the release moves it back to the edge of the band, which is
+-- where it rests.
+local function stripNeighbourOffset(drag, nb, travel)
 	local ws = hl.get_workspace(tostring(nb.id))
 	if not ws then
 		return nil
@@ -575,16 +589,31 @@ local function stripNeighbourOffset(drag, nb)
 		if left == nil or mon.x < left then
 			left = mon.x
 		end
-		local edge = mon.x + mon.width
+		local edge = mon.x + (stripMonitorWidth(mon) or mon.width)
 		if right == nil or edge > right then
 			right = edge
 		end
 	end
 	local edge = right
 	if nb.side < 0 then
-		edge = left - owner.width
+		edge = left - (stripMonitorWidth(owner) or owner.width)
 	end
-	return drag.travel + edge - owner.x
+	return (travel or drag.travel) + edge - owner.x
+end
+
+-- The workspaces that the drag forces the compositor to draw. The flag
+-- has to survive the release animation: without it the compositor
+-- draws the workspaces that slide back behind the apps of the current
+-- one. The next drag clears the leftovers.
+local stripForced = {}
+
+local function stripClearForced()
+	for id in pairs(stripForced) do
+		if hl.get_workspace(id) then
+			hl.ws.force_render(id, false)
+		end
+	end
+	stripForced = {}
 end
 
 -- Moves the whole strip by the travelled distance. Every workspace
@@ -600,6 +629,7 @@ local function stripApply(drag)
 			hl.ws.force_render(id, true)
 			hl.ws.set_alpha(id, 1)
 			hl.ws.set_render_offset(id, drag.travel, 0)
+			stripForced[id] = true
 		end
 	end
 	for _, nb in ipairs(drag.neighbours) do
@@ -609,6 +639,7 @@ local function stripApply(drag)
 			hl.ws.force_render(id, true)
 			hl.ws.set_alpha(id, 1)
 			hl.ws.set_render_offset(id, offset, 0)
+			stripForced[id] = true
 		end
 	end
 end
@@ -692,7 +723,12 @@ local function stripPrepare(drag)
 		return
 	end
 	for _, move in ipairs(stripMoves(drag)) do
-		if drag.prepared[move.id] ~= move.monitor and hl.get_workspace(tostring(move.id)) then
+		-- A workspace that stays on its monitor has nothing to prepare:
+		-- the layout it has is already the one of its destination.
+		if drag.owners[move.id] ~= move.monitor
+			and drag.prepared[move.id] ~= move.monitor
+			and hl.get_workspace(tostring(move.id))
+		then
 			hl.ws.prepare_layout(tostring(move.id), move.monitor)
 			drag.prepared[move.id] = move.monitor
 		end
@@ -717,23 +753,30 @@ end
 -- Puts the workspaces back into their resting state. When animate is
 -- true, it animates the workspaces back home; when false, it resets
 -- everything instantly.
+--
+-- The neighbours do not go home: they were never at home, they slide
+-- in from outside the band. Their resting place is the edge of the
+-- band, so the release slides them back out. They keep the forced
+-- rendering while they move, or the compositor draws them behind the
+-- apps of the current workspace.
 local function stripRelease(drag, animate)
-	local function home(id)
+	local function home(id, offset)
 		if not hl.get_workspace(id) then
 			return
 		end
 		if animate then
-			hl.ws.animate_render_offset(id, 0, 0)
+			hl.ws.animate_render_offset(id, offset, 0)
 		else
 			hl.ws.reset(id)
+			hl.ws.force_render(id, false)
 		end
-		hl.ws.force_render(id, false)
 	end
 	for i = 1, #drag.ids do
-		home(tostring(drag.ids[i]))
+		home(tostring(drag.ids[i]), 0)
 	end
 	for _, nb in ipairs(drag.neighbours) do
-		home(tostring(nb.id))
+		local parked = stripNeighbourOffset(drag, nb, 0)
+		home(tostring(nb.id), parked or 0)
 	end
 end
 
@@ -747,6 +790,16 @@ end
 -- animation from here would restart that curve in the middle of the
 -- slide, and the content would catch before it settled.
 local function stripCommit(drag)
+	local before = stripBase(monitorsByPosition())
+	slideStrip(drag.step)
+	if stripBase(monitorsByPosition()) == before then
+		-- The slide was refused after all: the workspaces keep their
+		-- monitors, so their layout goes back, and the band slides back
+		-- to where the finger left it.
+		stripRestore(drag)
+		stripRelease(drag, true)
+		return
+	end
 	-- The neighbour behind the strip goes back to its resting place. It
 	-- sits off the screen, so the reset is invisible. The neighbour in
 	-- front of the strip becomes part of the strip, and the compositor
@@ -758,13 +811,6 @@ local function stripCommit(drag)
 				hl.ws.reset(id)
 			end
 		end
-	end
-	local before = stripBase(monitorsByPosition())
-	slideStrip(drag.step)
-	if stripBase(monitorsByPosition()) == before then
-		-- The slide was refused after all: the workspaces keep their
-		-- monitors, so their layout goes back.
-		stripRestore(drag)
 	end
 	-- The switch animation moves the outgoing workspaces one screen
 	-- width away and leaves the render offset there. A workspace that
@@ -784,6 +830,7 @@ local function stripCommit(drag)
 	for _, nb in ipairs(drag.neighbours) do
 		release(nb.id)
 	end
+	stripForced = {}
 end
 
 hl.gesture({
@@ -791,6 +838,10 @@ hl.gesture({
 	direction = "horizontal",
 	action = {
 		start = function(event)
+			-- The leftovers of the last gesture: the release keeps the
+			-- forced rendering while the workspaces slide back, so the
+			-- flag is cleared here, at the start of the next one.
+			stripClearForced()
 			local mons = monitorsByPosition()
 			local base = stripBase(mons)
 			if not base or #mons == 0 then
@@ -809,7 +860,8 @@ hl.gesture({
 				return
 			end
 			local units = stripPixelsPerUnit(mon)
-			if not units then
+			local width = stripMonitorWidth(mon)
+			if not units or not width then
 				return
 			end
 			local ids = stripIds(base, #mons)
@@ -826,8 +878,8 @@ hl.gesture({
 				prepared = {},
 				units = units,
 				-- The width of one workspace of the strip.
-				width = mon.width,
-				limit = mon.width,
+				width = width,
+				limit = width,
 				travel = 0,
 				previous = 0,
 				time = event.time_ms,
@@ -857,9 +909,9 @@ hl.gesture({
 				drag.step = travel < 0 and 1 or -1
 			end
 			if drag.step ~= 0 and not stripCanSlide(drag.step) then
-				-- The end of the list: the swipe is refused, so the
-				-- content stays where it is instead of showing the
-				-- workspace on the other side of the edge.
+				-- The band cannot move this way: the swipe is refused,
+				-- so the content stays where it is instead of showing
+				-- the workspace on the other side of the edge.
 				stripDrag = nil
 				stripRestore(drag)
 				stripRelease(drag, true)
