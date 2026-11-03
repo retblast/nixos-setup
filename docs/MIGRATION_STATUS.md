@@ -53,10 +53,52 @@ Runbook: `docs/HYPRLAND_QUICKSHELL_MIGRATION.md`.
 | 2026-11-01 | the strip commit clears the force-render flag after the compositor hand-off | the switch animation parks the outgoing workspace one screen away; a still-forced workspace is drawn on any monitor its offset box touches, which showed a window on the wrong workspace after a gesture |
 | 2026-11-01 | the workspace ids are renumbered when an empty workspace is removed | Master asked for the GNOME behaviour: the list stays packed from 1 to n. change_id renames the workspace object in place, so the windows, the tile layout and the monitor references travel with it and nothing moves on screen |
 | 2026-11-02 | a cancelled swipe animates the strip back home | Master asked for it explicitly: the glide back is what makes the gesture feel good. An instant snap reads as a flicker, and the strip does not have to change anything to play it |
+| 2026-11-02 | the layout of a workspace that changes monitor is prepared during the swipe | the switch recalculates the layout for the new monitor and refits the windows, so the content changes size while it lands. Preparing the layout for the destination during the swipe leaves the switch nothing to refit |
 
 ## Journal
 
 Newest first.
+
+### 2026-11-02 — the strip prepares the layout of its destination (agent session, Master live)
+
+- **Context**: Master tested the strip swipe and reported jank on the
+  cross-monitor swipe: the content is refitted on the target monitor
+  while it lands. He asked for the strip to precompute the animation
+  per monitor: the external monitor gets the dimensions of its strip,
+  the laptop panel gets its own, with zero jank.
+- **What the jank is**: at the switch, the compositor moves the
+  workspace to the other monitor (`moveWorkspaceToMonitor`). The layout
+  is recalculated for the new monitor (`recheckWorkArea`, then the
+  tiled algorithm), so the windows are refitted. Their size goals
+  change and the "windows" animation resizes the content while it
+  lands. The two screens differ by about 7 % in logical size (CRT
+  1536x960, laptop 1440x900), so the refit is visible.
+- **The change**: the compositor patch gained the binding
+  `hl.ws.prepare_layout(workspace, monitor)`. It calculates the work
+  areas of the target monitor and uses them for the workspace at its
+  own place, so the content keeps its position and only its dimensions
+  change. The layout is recalculated right away, so the windows get
+  the size of their destination during the swipe.
+  The config prepares the layout of every workspace that changes
+  monitor as soon as the gesture is going to commit. The trigger is
+  the same projection the commit uses, so a flick prepares early and a
+  slow drag prepares at 40 % of a workspace. A gesture that turns
+  back, a refused swipe and a cancelled swipe put the layout back.
+- **Why this is not the GNOME model**: GNOME scales the content of the
+  overview, so the content of a workspace fits on both screens at
+  once. Hyprland has one layout per workspace, and the client gets one
+  size. The preparation gives the content the dimensions of its
+  destination, so the switch has nothing left to refit. The content
+  still changes size once during the swipe, while it is between the
+  two screens.
+- **Verification**: the patch applies cleanly to the pristine 0.57.0
+  source (`git apply --check`); the `luajit -bl` gate passes on the
+  repository file and on the generated HM file; the HM files artifact
+  builds (`2by4xnbzz2jzwjxa6gmn1w15i646l3rn-home-manager-files`); the
+  full toplevel build is green
+  (`54mr1g156wif628zn4yaqryjk96awrkq-nixos-system-Taihou-26.11.20261030.1c89083`).
+  The live gesture still needs Master's look after the switch: the
+  content has to land without a resize.
 
 ### 2026-11-02 — the cancelled swipe glides back home (agent session, Master live)
 

@@ -483,6 +483,11 @@ local STRIP_COMMIT_RATIO = 0.4
 local STRIP_FLICK_VELOCITY = 0.6
 local STRIP_FLICK_PROJECTION = 0.997 / (1 - 0.997) / 1000
 
+-- The compositor patch can prepare the layout of a workspace for the
+-- monitor it is about to move to. A compositor without the binding
+-- keeps the strip working: the refit at the switch stays.
+local canPrepareLayout = hl.ws ~= nil and hl.ws.prepare_layout ~= nil
+
 -- Pixels per touchpad unit on this monitor. A full screen width is a
 -- full swipe of STRIP_SWIPE_UNITS units.
 local function stripPixelsPerUnit(mon)
@@ -608,6 +613,107 @@ local function stripApply(drag)
 	end
 end
 
+-- Where the gesture is going to end: the travel plus the distance the
+-- last velocity still carries it. A flick commits on its own, because
+-- the projection passes the snap point even when the finger did not
+-- travel that far.
+local function stripProjection(drag)
+	local progress = drag.travel / drag.width
+	local velocity = stripVelocity(drag)
+	if math.abs(velocity) >= STRIP_FLICK_VELOCITY then
+		local sign = velocity > 0 and 1 or -1
+		return progress + sign * math.abs(velocity) * STRIP_FLICK_PROJECTION
+	end
+	return progress
+end
+
+-- The monitor every workspace of the strip is on when the gesture
+-- starts. The layout of a workspace goes back to that monitor when the
+-- gesture does not commit.
+local function stripOwners(ids, neighbours)
+	local owners = {}
+	local function owner(id)
+		local ws = hl.get_workspace(tostring(id))
+		if ws and ws.monitor then
+			owners[id] = ws.monitor.name
+		end
+	end
+	for _, id in ipairs(ids) do
+		owner(id)
+	end
+	for _, nb in ipairs(neighbours) do
+		owner(nb.id)
+	end
+	return owners
+end
+
+-- The workspaces that change monitor when the strip moves one step,
+-- and the monitor they land on.
+--
+-- A forward slide moves every workspace of the strip except the first
+-- one a monitor to the left, and the next workspace comes in on the
+-- right. A backward slide moves every workspace except the last one a
+-- monitor to the right, and the previous workspace comes in on the
+-- left.
+local function stripMoves(drag)
+	local mons = drag.monitorList
+	local n = #mons
+	local moves = {}
+	if drag.step > 0 then
+		for i = 2, n do
+			table.insert(moves, { id = drag.ids[i], monitor = mons[i - 1].name })
+		end
+		for _, nb in ipairs(drag.neighbours) do
+			if nb.side > 0 then
+				table.insert(moves, { id = nb.id, monitor = mons[n].name })
+			end
+		end
+	elseif drag.step < 0 then
+		for i = 1, n - 1 do
+			table.insert(moves, { id = drag.ids[i], monitor = mons[i + 1].name })
+		end
+		for _, nb in ipairs(drag.neighbours) do
+			if nb.side < 0 then
+				table.insert(moves, { id = nb.id, monitor = mons[1].name })
+			end
+		end
+	end
+	return moves
+end
+
+-- The layout of a workspace that changes monitor is prepared for its
+-- destination while the strip slides: the content gets the dimensions
+-- of the monitor it lands on, at its own place. The switch then has
+-- nothing left to refit, so the content does not resize while it
+-- lands. Without it, the refit of the layout is the jank of the
+-- cross-monitor swipe.
+local function stripPrepare(drag)
+	if not canPrepareLayout then
+		return
+	end
+	for _, move in ipairs(stripMoves(drag)) do
+		if drag.prepared[move.id] ~= move.monitor and hl.get_workspace(tostring(move.id)) then
+			hl.ws.prepare_layout(tostring(move.id), move.monitor)
+			drag.prepared[move.id] = move.monitor
+		end
+	end
+end
+
+-- The gesture does not commit after all: the layout goes back to the
+-- monitor the workspace is on.
+local function stripRestore(drag)
+	if not canPrepareLayout then
+		return
+	end
+	for id in pairs(drag.prepared) do
+		local owner = drag.owners[id]
+		if owner then
+			hl.ws.prepare_layout(tostring(id), owner)
+		end
+		drag.prepared[id] = nil
+	end
+end
+
 -- Puts the workspaces back into their resting state. When animate is
 -- true, it animates the workspaces back home; when false, it resets
 -- everything instantly.
@@ -653,7 +759,13 @@ local function stripCommit(drag)
 			end
 		end
 	end
+	local before = stripBase(monitorsByPosition())
 	slideStrip(drag.step)
+	if stripBase(monitorsByPosition()) == before then
+		-- The slide was refused after all: the workspaces keep their
+		-- monitors, so their layout goes back.
+		stripRestore(drag)
+	end
 	-- The switch animation moves the outgoing workspaces one screen
 	-- width away and leaves the render offset there. A workspace that
 	-- is still force-rendered is then drawn on the monitor its offset
@@ -701,12 +813,17 @@ hl.gesture({
 				return
 			end
 			local ids = stripIds(base, #mons)
+			local neighbours = stripNeighbours(ids)
 			stripDrag = {
 				ids = ids,
 				-- The monitor objects, in position order: the edges of
 				-- the band are read from them.
 				monitorList = mons,
-				neighbours = stripNeighbours(ids),
+				neighbours = neighbours,
+				-- The monitor every workspace is on, and the monitor
+				-- its layout is prepared for.
+				owners = stripOwners(ids, neighbours),
+				prepared = {},
 				units = units,
 				-- The width of one workspace of the strip.
 				width = mon.width,
@@ -744,6 +861,7 @@ hl.gesture({
 				-- content stays where it is instead of showing the
 				-- workspace on the other side of the edge.
 				stripDrag = nil
+				stripRestore(drag)
 				stripRelease(drag, true)
 				return
 			end
@@ -758,6 +876,15 @@ hl.gesture({
 				table.remove(drag.samples, 1)
 			end
 			stripApply(drag)
+			-- The gesture is going to commit: the layout of the
+			-- workspaces that change monitor is prepared for their
+			-- destination now, so the switch does not have to refit
+			-- them. A gesture that turns back gets the layout back.
+			if math.abs(stripProjection(drag)) >= STRIP_COMMIT_RATIO then
+				stripPrepare(drag)
+			else
+				stripRestore(drag)
+			end
 		end,
 		finish = function(event)
 			local drag = stripDrag
@@ -774,18 +901,14 @@ hl.gesture({
 			-- has covered 40 % of a workspace, a flick commits on its own
 			-- because the velocity projects the end position past the
 			-- snap point.
-			local progress = drag.travel / drag.width
-			local velocity = stripVelocity(drag)
-			local projected = progress
-			if math.abs(velocity) >= STRIP_FLICK_VELOCITY then
-				local sign = velocity > 0 and 1 or -1
-				projected = progress + sign * math.abs(velocity) * STRIP_FLICK_PROJECTION
-			end
+			local projected = stripProjection(drag)
 			if math.abs(projected) >= STRIP_COMMIT_RATIO then
 				stripCommit(drag)
 			else
 				-- Cancelled swipe: nothing moved between monitors, so
-				-- the strip animates the workspaces back home.
+				-- the strip animates the workspaces back home. The
+				-- layout of the workspaces goes back with it.
+				stripRestore(drag)
 				stripRelease(drag, true)
 			end
 		end,

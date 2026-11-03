@@ -665,6 +665,18 @@ UI, weather widget (geoclue2 present).
   the content to its new place. A second animation on the same variable
   re-targets the running curve, and the content catches in the middle of
   the slide.
+- **A workspace that changes monitor is refitted at the switch**
+  (`CPlacementController::moveWorkspaceToMonitor`): the layout is
+  recalculated for the new monitor, so the windows get the size of the
+  new screen and the "windows" animation resizes the content while it
+  lands. The strip prepares the layout during the swipe instead:
+  `hl.ws.prepare_layout(workspace, monitor)` calculates the work areas
+  of the target monitor and uses them for the workspace at its own
+  place, so the content keeps its place and only its dimensions change.
+  The switch then finds the size it wants already in place and has
+  nothing left to refit. Hyprland has one layout per workspace and the
+  client gets one size, so the content cannot be scaled for both screens
+  at once, the way GNOME scales it in the overview.
 - **keyd hides the keyboards from the compositor**: it grabs a device
   and re-emits its events on a virtual keyboard, so with keyd on every
   keyboard the compositor sees one keyboard and cannot tell which
