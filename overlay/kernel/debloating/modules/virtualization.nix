@@ -11,7 +11,7 @@ with prev.lib.kernel;
   BHYVE_GUEST = prev.lib.mkForce no;
   VMXNET3 = prev.lib.mkForce no;
   HYPERV_NET = prev.lib.mkForce no;
-  VIRTIO_NET = prev.lib.mkForce no;
+  VIRTIO_NET = prev.lib.mkForce yes;
   PVH = prev.lib.mkForce no;
   PARAVIRT_CLOCK = prev.lib.mkForce no;
 }

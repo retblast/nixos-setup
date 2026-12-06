@@ -16,9 +16,11 @@ with prev.lib.kernel;
 
   # for scx
   BPF_JIT_ALWAYS_ON = prev.lib.mkForce yes;
-  PROVE_LOCKING = yes;
-  DEBUG_ATOMIC_SLEEP = yes;
-  DEBUG_LOCKDEP = yes;
+
+  # Debug options: off for performance.
+  PROVE_LOCKING = no;
+  DEBUG_ATOMIC_SLEEP = no;
+  DEBUG_LOCKDEP = no;
 
   # Zswap stuff
   ZSWAP_SHRINKER_DEFAULT_ON = yes;

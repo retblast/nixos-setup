@@ -33,7 +33,6 @@ with prev.lib.kernel;
   RAPIDIO = prev.lib.mkForce no;
   ARCNET = prev.lib.mkForce no;
   FIREWIRE_NOSY = prev.lib.mkForce no;
-  NFC = prev.lib.mkForce no;
 
   # PATA
   PATA_ALI = prev.lib.mkForce no;
@@ -62,14 +61,7 @@ with prev.lib.kernel;
   PATA_WINBOND = prev.lib.mkForce no;
   PATA_LEGACY = prev.lib.mkForce no;
 
-  # HID
-  HID_A4TECH = prev.lib.mkForce no;
-  HID_ACRUX = prev.lib.mkForce no;
-  HID_GREENASIA = prev.lib.mkForce no;
-  HID_HOLTEK = prev.lib.mkForce no;
-  HID_PANTHERLORD = prev.lib.mkForce no;
-  HID_PETALYNX = prev.lib.mkForce no;
-  HID_SONY = prev.lib.mkForce no;
+  # Keep vendor HID drivers for external keyboards, mice, and controllers.
 
   # Kernel Debugging
   FUNCTION_TRACER = prev.lib.mkForce no;
@@ -81,16 +73,10 @@ with prev.lib.kernel;
   DEBUG_PREEMPT = prev.lib.mkForce no;
 
   # Misc
-  COMEDI = prev.lib.mkForce no;
-  MEDIA_CEC_SUPPORT = prev.lib.mkForce no;
   ACCESSIBILITY = prev.lib.mkForce no;
   INFINIBAND = prev.lib.mkForce no;
   ISDN = prev.lib.mkForce no;
   RFKILL_INPUT = prev.lib.mkForce no;
-  MTD = prev.lib.mkForce no;
-  MEMSTICK = prev.lib.mkForce no;
-  EEPROM_AT24 = prev.lib.mkForce no;
-  EEPROM_AT25 = prev.lib.mkForce no;
 
   # x86 legacy
   X86_16BIT = prev.lib.mkForce no;
@@ -161,9 +147,7 @@ with prev.lib.kernel;
   BMC150_ACCEL = prev.lib.mkForce no;
   BMC150_MAGN_I2C = prev.lib.mkForce no;
   BMC150_MAGN_SPI = prev.lib.mkForce no;
-  IIO_ST_ACCEL_3AXIS = prev.lib.mkForce no;
   IIO_ST_GYRO_3AXIS = prev.lib.mkForce no;
-  IIO_ST_MAGN_3AXIS = prev.lib.mkForce no;
   INV_ICM42600 = prev.lib.mkForce no;
   INV_MPU6050_I2C = prev.lib.mkForce no;
   INV_MPU6050_SPI = prev.lib.mkForce no;
@@ -245,6 +229,45 @@ with prev.lib.kernel;
   TOUCHSCREEN_RASPBERRYPI_FW = prev.lib.mkForce no;
   TOUCHSCREEN_WACOM_I2C = prev.lib.mkForce no;
 
-  # Misc
-  STAGING = prev.lib.mkForce no;
+  # Keep staging class drivers for supported external devices.
+
+  # PCI NIC storage offload.
+  CNIC = prev.lib.mkForce no;
+  SCSI_BNX2X_FCOE = prev.lib.mkForce no;
+  SCSI_BNX2_ISCSI = prev.lib.mkForce no;
+  SCSI_CXGB3_ISCSI = prev.lib.mkForce no;
+  SCSI_CXGB4_ISCSI = prev.lib.mkForce no;
+
+  # PCI-only SCSI controllers.
+  BE2ISCSI = prev.lib.mkForce no;
+  BLK_DEV_3W_XXXX_RAID = prev.lib.mkForce no;
+  FCOE_FNIC = prev.lib.mkForce no;
+  MEGARAID_LEGACY = prev.lib.mkForce no;
+  MEGARAID_MAILBOX = prev.lib.mkForce no;
+  MEGARAID_SAS = prev.lib.mkForce no;
+  SCSI_3W_9XXX = prev.lib.mkForce no;
+  SCSI_3W_SAS = prev.lib.mkForce no;
+  SCSI_ACARD = prev.lib.mkForce no;
+  SCSI_CHELSIO_FCOE = prev.lib.mkForce no;
+  SCSI_DC395x = prev.lib.mkForce no;
+  SCSI_DMX3191D = prev.lib.mkForce no;
+  SCSI_FDOMAIN_PCI = prev.lib.mkForce no;
+  SCSI_INIA100 = prev.lib.mkForce no;
+  SCSI_INITIO = prev.lib.mkForce no;
+  SCSI_IPR = prev.lib.mkForce no;
+  SCSI_IPS = prev.lib.mkForce no;
+  SCSI_ISCI = prev.lib.mkForce no;
+  SCSI_MVUMI = prev.lib.mkForce no;
+  SCSI_MYRB = prev.lib.mkForce no;
+  SCSI_MYRS = prev.lib.mkForce no;
+  SCSI_PM8001 = prev.lib.mkForce no;
+  SCSI_PMCRAID = prev.lib.mkForce no;
+  SCSI_QLA_ISCSI = prev.lib.mkForce no;
+  SCSI_QLOGIC_1280 = prev.lib.mkForce no;
+  SCSI_SNIC = prev.lib.mkForce no;
+  SCSI_STEX = prev.lib.mkForce no;
+  SCSI_SYM53C8XX_2 = prev.lib.mkForce no;
+  SCSI_WD719X = prev.lib.mkForce no;
+  VMWARE_PVSCSI = prev.lib.mkForce no;
+
 }

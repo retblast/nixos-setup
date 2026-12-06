@@ -12,3 +12,6 @@
 // (import ./virtualization.nix {
   inherit prev;
 })
+// (import ./hardware.nix {
+  inherit prev;
+})

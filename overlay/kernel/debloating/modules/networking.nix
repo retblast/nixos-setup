@@ -4,9 +4,7 @@ with prev.lib.kernel;
 
   # Networking
   ATM = prev.lib.mkForce no;
-  LLC = prev.lib.mkForce no;
   LOWPAN = prev.lib.mkForce no;
-  IEEE802154 = prev.lib.mkForce no;
   HAMRADIO = prev.lib.mkForce no;
   AX25 = prev.lib.mkForce no;
   NETROM = prev.lib.mkForce no;
@@ -88,7 +86,6 @@ with prev.lib.kernel;
 
   FDDI = prev.lib.mkForce no;
   HIPPI = prev.lib.mkForce no;
-  CAN_DEV = prev.lib.mkForce no;
 
   # DSA
   B53 = prev.lib.mkForce no;
@@ -104,44 +101,21 @@ with prev.lib.kernel;
 
   # Wireless
   WLAN_VENDOR_ADMTEK = prev.lib.mkForce no;
-  WLAN_VENDOR_ATMEL = prev.lib.mkForce no;
-  WLAN_VENDOR_BROADCOM = prev.lib.mkForce no;
   IWLEGACY = prev.lib.mkForce no;
-  WLAN_VENDOR_INTERSIL = prev.lib.mkForce no;
-  LIBERTAS = prev.lib.mkForce no;
-  LIBERTAS_THINFIRM = prev.lib.mkForce no;
-  MWIFIEX = prev.lib.mkForce no;
   MWL8K = prev.lib.mkForce no;
 
-  MT7601U = prev.lib.mkForce no;
-  MT76x0_COMMON = prev.lib.mkForce no;
-  MT76x0U = prev.lib.mkForce no;
   MT76x0E = prev.lib.mkForce no;
-  MT76x2_COMMON = prev.lib.mkForce no;
   MT76x2E = prev.lib.mkForce no;
-  MT76x2U = prev.lib.mkForce no;
   MT7603E = prev.lib.mkForce no;
-  MT7615_COMMON = prev.lib.mkForce no;
   MT7615E = prev.lib.mkForce no;
-  MT7663_USB_SDIO_COMMON = prev.lib.mkForce no;
-  MT7663U = prev.lib.mkForce no;
-  MT7663S = prev.lib.mkForce no;
   MT7915E = prev.lib.mkForce no;
-  MT7921S = prev.lib.mkForce no;
-  MT7921U = prev.lib.mkForce no;
   MT7996E = prev.lib.mkForce no;
-  MT7925_COMMON = prev.lib.mkForce no;
   MT7925E = prev.lib.mkForce no;
-  MT7925U = prev.lib.mkForce no;
-  MT76_SDIO = prev.lib.mkForce no;
 
   WLAN_VENDOR_MICROCHIP = prev.lib.mkForce no;
-  WLAN_VENDOR_RALINK = prev.lib.mkForce no;
-  WLAN_VENDOR_RSI = prev.lib.mkForce no;
   WLAN_VENDOR_SILABS = prev.lib.mkForce no;
   WLAN_VENDOR_ST = prev.lib.mkForce no;
   WLAN_VENDOR_TI = prev.lib.mkForce no;
-  WLAN_VENDOR_ZYDAS = prev.lib.mkForce no;
   WLAN_VENDOR_QUANTENNA = prev.lib.mkForce no;
 
   MAC80211_HWSIM = prev.lib.mkForce no;
@@ -152,15 +126,88 @@ with prev.lib.kernel;
   BT_HCIBCM4377 = prev.lib.mkForce no;
   BT_HCIVHCI = prev.lib.mkForce no;
   BT_MRVL = prev.lib.mkForce no;
-  BT_ATH3K = prev.lib.mkForce no;
   BT_QCOMSMD = prev.lib.mkForce no;
-  BT_QCA = prev.lib.mkForce no;
-  BT_HCIBFUSB = prev.lib.mkForce no;
-  BT_HCIBPA10X = prev.lib.mkForce no;
-  BT_HCIBCM203X = prev.lib.mkForce no;
   BT_HCIBLUECARD = prev.lib.mkForce no;
   BT_HCIBTUART = prev.lib.mkForce no;
   BT_HCIDTL1 = prev.lib.mkForce no;
   BT_HCIBT3C = prev.lib.mkForce no;
   BT_HCIUART = prev.lib.mkForce no;
+
+  # Other internal WLAN transports.
+  ATH10K_PCI = prev.lib.mkForce no;
+  ATH11K = prev.lib.mkForce no;
+  ATH12K = prev.lib.mkForce no;
+  ATH5K = prev.lib.mkForce no;
+  ATH9K = prev.lib.mkForce no;
+  ATH9K_PCI = prev.lib.mkForce no;
+  ATH9K_PCI_NO_EEPROM = prev.lib.mkForce no;
+  RTL8180 = prev.lib.mkForce no;
+  RTL8188EE = prev.lib.mkForce no;
+  RTL8192CE = prev.lib.mkForce no;
+  RTL8192DE = prev.lib.mkForce no;
+  RTL8192EE = prev.lib.mkForce no;
+  RTL8192SE = prev.lib.mkForce no;
+  RTL8723AE = prev.lib.mkForce no;
+  RTL8723BE = prev.lib.mkForce no;
+  RTL8821AE = prev.lib.mkForce no;
+  RTLWIFI_PCI = prev.lib.mkForce no;
+  RTW88_8723DE = prev.lib.mkForce no;
+  RTW88_8814AE = prev.lib.mkForce no;
+  RTW88_8821CE = prev.lib.mkForce no;
+  RTW88_8822BE = prev.lib.mkForce no;
+  RTW88_8822CE = prev.lib.mkForce no;
+  RTW88_PCI = prev.lib.mkForce no;
+  RTW89_8851BE = prev.lib.mkForce no;
+  RTW89_8852AE = prev.lib.mkForce no;
+  RTW89_8852BE = prev.lib.mkForce no;
+  RTW89_8852BTE = prev.lib.mkForce no;
+  RTW89_8852CE = prev.lib.mkForce no;
+  RTW89_8922AE = prev.lib.mkForce no;
+  RTW89_PCI = prev.lib.mkForce no;
+  WCN36XX = prev.lib.mkForce no;
+  WIL6210 = prev.lib.mkForce no;
+  WLAN_VENDOR_INTEL = prev.lib.mkForce no;
+
+  # PCI-only Ethernet.
+  "8139CP" = prev.lib.mkForce no;
+  "8139TOO" = prev.lib.mkForce no;
+  ALIBABA_EEA = prev.lib.mkForce no;
+  BNGE = prev.lib.mkForce no;
+  BNX2 = prev.lib.mkForce no;
+  BNX2X = prev.lib.mkForce no;
+  BNXT = prev.lib.mkForce no;
+  CHELSIO_T1 = prev.lib.mkForce no;
+  CHELSIO_T3 = prev.lib.mkForce no;
+  CHELSIO_T4 = prev.lib.mkForce no;
+  CHELSIO_T4VF = prev.lib.mkForce no;
+  CX_ECAT = prev.lib.mkForce no;
+  E100 = prev.lib.mkForce no;
+  E1000 = prev.lib.mkForce no;
+  E1000E = prev.lib.mkForce no;
+  FEALNX = prev.lib.mkForce no;
+  FM10K = prev.lib.mkForce no;
+  I40E = prev.lib.mkForce no;
+  IDPF = prev.lib.mkForce no;
+  IGB = prev.lib.mkForce no;
+  IGBVF = prev.lib.mkForce no;
+  IGC = prev.lib.mkForce no;
+  IXGBE = prev.lib.mkForce no;
+  IXGBEVF = prev.lib.mkForce no;
+  JME = prev.lib.mkForce no;
+  R8169 = prev.lib.mkForce no;
+  RTASE = prev.lib.mkForce no;
+  TIGON3 = prev.lib.mkForce no;
+
+
+  # Keep USB and SDIO WLAN paths, including USB-to-SDIO adapters.
+  # Exclude PCI frontends restored by USB-capable vendor menus.
+  BRCMFMAC_PCIE = prev.lib.mkForce no;
+  BRCMSMAC = prev.lib.mkForce no;
+  MWIFIEX_PCIE = prev.lib.mkForce no;
+  P54_PCI = prev.lib.mkForce no;
+  RT2400PCI = prev.lib.mkForce no;
+  RT2500PCI = prev.lib.mkForce no;
+  RT2800PCI = prev.lib.mkForce no;
+  RT61PCI = prev.lib.mkForce no;
+
 }
