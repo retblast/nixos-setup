@@ -5,6 +5,7 @@ let
         useFdk = true;
       };
       editide = prev.callPackage ./localDerivations/editide.nix { };
+      ladybird-bin = prev.callPackage ./localDerivations/ladybird-bin.nix { };
       ffmpeg-fuller = prev.ffmpeg-full.override {
         withUnfree = true;
         # enableLto = true; # fails...

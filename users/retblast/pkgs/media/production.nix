@@ -39,7 +39,7 @@
     dragonfly-reverb
     lsp-plugins
     x42-plugins
-    chowmatrix
+    #chowmatrix
     auburn-sounds-graillon-2
     tal-reverb-4
     calf

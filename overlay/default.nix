@@ -3,7 +3,6 @@ let
     { inputs, system, ... }:
     [
       (import ./apps.nix)
-      (import ./apps.nix)
       (import ./fonts.nix)
       (import ./fixes.nix { inputs = inputs;})
       (import ./kde-extras.nix)

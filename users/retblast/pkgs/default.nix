@@ -20,6 +20,7 @@
     whisperx
     koboldcpp
     stable-diffusion-cpp-vulkan # just for sd-cli's quantization ability
+    codex
 
     # Virt
     virt-manager
