@@ -22,10 +22,12 @@
   };
 
   # override to scx_bpfland
-  # services.scx.scheduler = lib.mkForce "scx_bpfland";
-  services.scx.extraArgs = [
-    "--preempt-shift 5"
-    "--lat-load-target-pct 85"
+  # services.scx-loader.config.default_sched = lib.mkForce "scx_bpfland";
+  services.scx-loader.config.scheds.scx_lavd.auto_mode = [
+    "--preempt-shift"
+    "5"
+    "--lat-load-target-pct"
+    "85"
   ];
 
   services.gns3-server.enable = true;
@@ -92,9 +94,9 @@
       };
 
       adl-smp-affinity-list = {
-        # Do not enable when using to intel lpmd
+        # Don't run alongside intel_lpmd.
         enable = !config.localModule.intel_lpmd.enable;
-        description = "Set the smp_affinity_list to the E-cores";
+        description = "Pin IRQs to E-cores, GPU/USB to P-cores";
         after = [
           "multi-user.target"
           "suspend.target"
@@ -103,8 +105,19 @@
         ];
         serviceConfig = {
           Type = "oneshot";
-          # Some IRQs can't be modified, so use || true to work around this
-          ExecStart = "${pkgs.bash}/bin/bash -c 'echo 8-11 | tee /proc/irq/*/smp_affinity_list || true'";
+          # NVMe managed IRQs ignore these writes.
+          ExecStart = "${pkgs.writeShellScriptBin "pin-irqs" ''
+            # Default: E-cores (4-11), including IRQs created later.
+            echo ff0 > /proc/irq/default_smp_affinity
+            for f in /proc/irq/*/smp_affinity_list; do
+              echo 4-11 > "$f" 2>/dev/null || true
+            done
+
+            # GPU and USB: P-cores (0-3).
+            for irq in $(${pkgs.gawk}/bin/awk '/i915|xhci_hcd/ {gsub(":", "", $1); print $1}' /proc/interrupts); do
+              echo 0-3 > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
+            done
+          ''}/bin/pin-irqs";
         };
         wantedBy = [
           "multi-user.target"
@@ -154,10 +167,12 @@
     };
   };
 
+  hardware.i2c.enable = true;
+
   # Desktop Environment
-  # GNOME replaced by Hyprland + Quickshell; see docs/HYPRLAND_QUICKSHELL_MIGRATION.md
-  localModule.gnome.enable = false;
+  localModule.gnome.enable = true;
   localModule.hyprland.enable = true;
+  localModule.gnome.minimal.enable = false;
   # Trying it out!
   # Keep this for the future.
   # programs.singularity-desktop = {
@@ -265,7 +280,7 @@
   '';
   localModule.performance.memory = {
     zswap = {
-      enable = true;
+      enable = false;
       size = 23726;
       hibernation = {
         enable = false;
@@ -274,7 +289,7 @@
       };
     };
     zram = {
-      enable = false;
+      enable = true;
       size = 200;
     };
   };
@@ -288,16 +303,7 @@
       enable = true;
       keyboards = {
         default = {
-          # Only the internal laptop keyboard. keyd grabs a device and
-          # re-emits its events on a virtual keyboard, so the compositor
-          # sees one keyboard instead of the ones that are plugged in
-          # and cannot tell which one was used. The external keyboard
-          # stays a device of its own, and each keyboard then keeps its
-          # own layout.
-          #
-          # The name is the one the kernel reports (EVIOCGNAME):
-          # "AT Translated Set 2 keyboard".
-          ids = [ "AT Translated Set 2 keyboard" ];
+          ids = [ "0001:0001:09b4e68d" ]; # Laptop only
           extraConfig = ''
             [main]
             # Tapping rightalt sends greater-than. Holding it acts as a layout layer.

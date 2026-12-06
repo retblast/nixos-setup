@@ -32,10 +32,12 @@
   };
 
   services = {
-    scx = {
+    scx-loader = {
       enable = true;
-      scheduler = "scx_lavd";
-      extraArgs = [ "--autopower" ];
+      config = {
+        default_sched = "scx_lavd";
+        scheds.scx_lavd.auto_mode = lib.mkBefore [ "--autopower" ];
+      };
     };
     # SMART daemon
     smartd = {
@@ -57,8 +59,7 @@
     # BTRFS autoscrubbing
     btrfs = {
       autoScrub = {
-        # I don't use BTRFS anymore
-        enable = false;
+        enable = true;
         interval = "thursday";
         fileSystems = [
           "/"
@@ -76,7 +77,14 @@
   # Power saving
   powerManagement = {
     enable = true;
-    powertop.enable = true;
+    powertop = {
+      enable = true;
+      # Undo powertop's dirty ratio and 15 s writeback timeout.
+      postStart = ''
+        echo ${toString config.boot.kernel.sysctl."vm.dirty_bytes"} > /proc/sys/vm/dirty_bytes
+        echo 500 > /proc/sys/vm/dirty_writeback_centisecs
+      '';
+    };
     scsiLinkPolicy = "med_power_with_dipm";
   };
 

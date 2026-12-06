@@ -53,8 +53,13 @@ in
         name = "KConfig for ZSTD level";
         patch = ./patches/0001-crypto-zstd-make-default-compression-level-a-Kconfig-knob.patch;
       }
+      {
+        # https://github.com/firelzrd/zram-ir/
+        # Adapted for Linux Zen 7.3.5, based on upstream 1.3.
+        name = "ZRAM-IR 1.3 immediate recompression patch";
+        patch = ./patches/0001-linux-zen-7.2.15-zram-ir-1.3.patch;
+      }
       # {
-      #   # Keyboard backlight fix
       #   name = "Keyboard backlight fix";
       #   patch = ./patches/keyboard-backlight-fix.patch;
       # }
@@ -75,8 +80,8 @@ in
       # Enable Intel IOMMU
       "intel_iommu=on"
 
-      # Use the LITTLE cores more
-      "irqaffinity=0,12-15"
+      # SMT is off: 0-3 are P-cores, 4-11 are E-cores.
+      "irqaffinity=4-11"
 
       # Intel Pstate
       # "intel_pstate=passive"
