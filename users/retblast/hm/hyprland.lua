@@ -1,8 +1,5 @@
 -- Hyprland configuration, Lua format (0.57 removes the hyprlang .conf
 -- format). Hand-written body, injected by home-manager's extraConfig.
--- The dynamic border palette is applied at runtime by the shell's
--- palette reader via hyprctl eval (hyprctl keyword is refused under
--- the 0.57 Lua config).
 
 -- Laptop panel: 133% — the same fraction GNOME applies on this
 -- machine (monitors.xml stores its float32 rounding: 1.3333333730697632).
@@ -28,6 +25,9 @@ hl.monitor({
 	output = "desc:CRT HDMI",
 	scale = 5/3,
 	position = "0x0",
+	bitdepth = 10,
+	cm = "hdr",
+	sdr_max_luminance = 203,
 })
 
 -- Catch-all: any other screen (projectors, new docks) at 100%.
@@ -40,8 +40,31 @@ hl.monitor({
 -- takes the focus, so the keyboard and the new workspaces follow it.
 -- The screen is found by its EDID description, so the port does not
 -- matter.
+local gaming_workspace = "name:gaming"
+local function game_workspace(workspace)
+	return workspace and workspace.name == "gaming"
+end
+
+hl.workspace_rule({ workspace = gaming_workspace, monitor = "desc:CRT HDMI" })
+
+hl.window_rule({
+	match = { initial_class = "^steam_app_1272080$" },
+	workspace = gaming_workspace,
+	fullscreen = true,
+	immediate = true,
+})
+
+hl.bind("SUPER + G", function()
+	local active = hl.get_active_workspace()
+	local target = game_workspace(active) and "previous" or gaming_workspace
+	hl.dispatch(hl.dsp.focus({ workspace = target }))
+end)
+
 hl.on("monitor.added", function(mon)
 	if mon.description == "CRT HDMI" then
+		if hl.get_workspace(gaming_workspace) then
+			hl.dispatch(hl.dsp.workspace.move({ workspace = gaming_workspace, monitor = mon.name }))
+		end
 		hl.dispatch(hl.dsp.focus({ monitor = mon.name }))
 	end
 end)
@@ -52,9 +75,8 @@ hl.config({
     },
 
 	input = {
-		-- es is the boot default; SUPER+K and the bar's layout widget
-		-- toggle es <-> us at runtime through hl.config (see below).
-		kb_layout = "es",
+		-- The internal keyboard starts in Spanish and can cycle to US English.
+		kb_layout = "es,us",
 		follow_mouse = 1,
 		touchpad = {
 			natural_scroll = true,
@@ -67,6 +89,7 @@ hl.config({
 	},
 
 	general = {
+		allow_tearing = true,
 		gaps_in = 4,
 		gaps_out = 8,
 		border_size = 2,
@@ -118,11 +141,59 @@ hl.animation({ leaf = "fade", enabled = true, speed = 4, bezier = "smooth" })
 -- the band wobbles on the way to its place.
 hl.animation({ leaf = "workspaces", enabled = true, speed = 4, bezier = "smooth" })
 
--- Session start: publish env to systemd/D-Bus, then regenerate the
--- wallpaper palette (the daemon needs a moment to restore the image).
+-- Session start: publish the session environment to systemd and D-Bus.
+local tiled_workspaces = {}
+local runtime_dir = os.getenv("XDG_RUNTIME_DIR")
+local float_dir = runtime_dir and runtime_dir .. "/hypr-float-ws"
+if float_dir then
+	os.execute("mkdir -p -- '" .. float_dir:gsub("'", "'\\" .. "''") .. "'")
+end
+
+local function sync_float_marker(workspace)
+	if not float_dir or not workspace or not workspace.id or workspace.id <= 0 then return end
+	local marker = float_dir .. "/" .. workspace.id
+	if tiled_workspaces[workspace.id] then
+		os.remove(marker)
+	else
+		local file = io.open(marker, "w")
+		if file then file:close() end
+	end
+end
+
+local function set_window_floating(window, floating)
+	if window.floating == floating then return end
+	hl.dispatch(hl.dsp.window.float({ window = window, action = floating and "set" or "unset" }))
+end
+
+local function toggle_workspace_floating()
+	local workspace = hl.get_active_workspace()
+	if not workspace or not workspace.id or workspace.id <= 0 then return end
+	local id = workspace.id
+	tiled_workspaces[id] = not tiled_workspaces[id]
+	for _, window in ipairs(hl.get_windows()) do
+		if window.workspace and window.workspace.id == id then
+			set_window_floating(window, not tiled_workspaces[id])
+		end
+	end
+	sync_float_marker(workspace)
+end
+
+hl.on("workspace.active", sync_float_marker)
+hl.on("window.open", function(window)
+	local workspace = window.workspace
+	if workspace and workspace.id and workspace.id > 0 and not tiled_workspaces[workspace.id] then
+		set_window_floating(window, true)
+	end
+end)
+
+local initializeStrip
 hl.on("hyprland.start", function()
+	initializeStrip()
 	hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP XDG_SESSION_TYPE")
-	hl.exec_cmd("fish -c 'sleep 4; and update-palette'")
+	for _, workspace in ipairs(hl.get_workspaces()) do
+		sync_float_marker(workspace)
+	end
+	hl.exec_cmd("rshell")
 end)
 
 local term = "ptyxis"
@@ -132,19 +203,14 @@ hl.bind("SUPER + Return", hl.dsp.exec_cmd(term))
 hl.bind("F12", hl.dsp.exec_cmd(term))
 hl.bind("CTRL + ALT + ntilde", hl.dsp.exec_cmd("env TERM=xterm-256color fish -c dmmm-mouse-fix"))
 hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))
-hl.bind("SUPER + D", hl.dsp.exec_cmd("fuzzel"))
-hl.bind("SUPER + V", hl.dsp.exec_cmd("clipboard-pick"))
-hl.bind("SUPER + TAB", hl.dsp.exec_cmd("quickshell -c shell ipc call overview toggle"))
-hl.bind("SUPER + S", hl.dsp.exec_cmd("quickshell -c shell ipc call quicksettings toggle"))
-hl.bind("SUPER + N", hl.dsp.exec_cmd("quickshell -c shell ipc call notifcenter toggle"))
-hl.bind("SUPER + SHIFT + F", hl.dsp.exec_cmd("float-workspace"))
+hl.bind("SUPER + Space", hl.dsp.exec_cmd("rshell launcher"))
 hl.bind("SUPER + L", hl.dsp.exec_cmd("hyprlock"))
 hl.bind("SUPER + M", hl.dsp.exit())
 
 -- Window management
 hl.bind("SUPER + Q", hl.dsp.window.close())
 hl.bind("SUPER + F", hl.dsp.window.fullscreen())
-hl.bind("SUPER + Space", hl.dsp.window.float({ action = "toggle" }))
+hl.bind("SUPER + SHIFT + Space", toggle_workspace_floating)
 
 -- Keyboard layouts follow the keyboard that is used.
 --
@@ -153,61 +219,23 @@ hl.bind("SUPER + Space", hl.dsp.window.float({ action = "toggle" }))
 -- re-emits them on a virtual keyboard. That virtual keyboard has no
 -- layout of its own, so it uses the global one.
 --
--- The external keyboard is not grabbed by keyd, so it stays a device
--- of its own. The compositor keeps one xkb state per keyboard and
--- applies the layout of that device to it, so the external keyboard
--- types in its own layout while the internal one keeps the global
--- layout. The device rule below names the external keyboard: the
--- kernel reports it as "DaKai Keyboard", and the rule matches the
--- name with dashes instead of spaces.
-local EXTERNAL_KEYBOARD = "DaKai-Keyboard"
-
-hl.device({
-	name = EXTERNAL_KEYBOARD,
-	kb_layout = "us",
-})
-
--- Keyboard layout toggle (es <-> us). hl.config called from a bind
--- closure is a dynamic parse (isDynamicParse = not parsing config), so
--- the input:kb_layout refresh bit schedules setKeyboardLayout and the
--- keyboards reconfigure live. Runtime flips do not persist: a reload
--- or relog returns to the es boot default above.
-local function currentLayout()
-	local v = hl.get_config("input:kb_layout")
-	if type(v) == "string" and #v > 0 then
-		return v
-	end
-	return "es"
-end
-
-local function toggleLayout()
-	local next = currentLayout() == "us" and "es" or "us"
-	hl.config({
-		input = {
-			kb_layout = next,
-		},
-	})
-	-- The external keyboard has a layout of its own, so it follows the
-	-- toggle: the two layouts swap places. The device rule is replaced
-	-- field by field, and the refresh bit re-applies it to the device.
+-- Hyprland exposes two keyboard interfaces for DaKai. Start both in US
+-- English and keep Spanish available as their second layout.
+for _, keyboard in ipairs({ "dakai", "dakai-keyboard" }) do
 	hl.device({
-		name = EXTERNAL_KEYBOARD,
-		kb_layout = next == "us" and "es" or "us",
+		name = keyboard,
+		kb_layout = "us,es",
 	})
 end
 
-hl.bind("SUPER + K", function()
-	toggleLayout()
-end)
+-- Cycle the configured layouts the same way as the rshell system menu.
+hl.bind("SUPER + K", hl.dsp.exec_cmd("hyprctl switchxkblayout all next"))
 
 -- Workspaces
--- Numeric binds never focus beyond the highest existing id + 1, so a
--- far jump cannot create holes in the numbering: workspaces stay
--- packed. Empty unfocused workspaces are destroyed by the compositor.
 local function maxWorkspaceId()
 	local maxId = 0
 	for _, ws in ipairs(hl.get_workspaces()) do
-		if ws.id > maxId then
+		if ws.id and ws.id > maxId then
 			maxId = ws.id
 		end
 	end
@@ -224,7 +252,10 @@ end
 local function monitorsByPosition()
 	local mons = {}
 	for _, mon in ipairs(hl.get_monitors()) do
-		table.insert(mons, mon)
+		-- Keep the game visible while the other displays slide.
+		if not game_workspace(mon.active_workspace) then
+			table.insert(mons, mon)
+		end
 	end
 	table.sort(mons, function(a, b)
 		if a.x ~= b.x then
@@ -241,8 +272,8 @@ end
 -- left on 3, right on 2): the first swipe would move the wrong
 -- monitor. A special workspace on the left monitor bails the step.
 local function stripBase(mons)
-	local ws = mons[1].active_workspace
-	if ws and ws.id > 0 then
+	local ws = mons[1] and mons[1].active_workspace
+	if ws and ws.id and ws.id > 0 then
 		return ws.id
 	end
 	return nil
@@ -279,6 +310,49 @@ local function settleMonitor(mon, targetId)
 	hl.dispatch(hl.dsp.focus({ workspace = tid }))
 end
 
+local stripInitialized = false
+
+initializeStrip = function(retry)
+	if stripInitialized then return end
+
+	local crt, panel
+	for _, mon in ipairs(monitorsByPosition()) do
+		if mon.description == "CRT HDMI" then
+			crt = mon
+		elseif mon.name == "eDP-1" then
+			panel = mon
+		end
+	end
+	if not crt or not panel then return end
+
+	local left = crt.active_workspace
+	local right = panel.active_workspace
+	if not left or not right then return end
+
+	local reversed = left.id == 2 and right.id == 1
+	if retry and (not reversed or left.windows ~= 0 or right.windows ~= 0) then
+		return
+	end
+
+	if reversed then
+		hl.dispatch(hl.dsp.workspace.swap_monitors({ monitor1 = crt.name, monitor2 = panel.name }))
+	else
+		if not right or right.id ~= 2 then settleMonitor(panel, 2) end
+		left = crt.active_workspace
+		if not left or left.id ~= 1 then settleMonitor(crt, 1) end
+	end
+	left = crt.active_workspace
+	right = panel.active_workspace
+	stripInitialized = left and left.id == 1 and right and right.id == 2
+	restoreFocus(crt.name)
+end
+
+hl.on("monitor.added", function(mon)
+	if mon.description == "CRT HDMI" or mon.name == "eDP-1" then
+		initializeStrip(true)
+	end
+end)
+
 local function slideUnit(delta)
 	local mons = monitorsByPosition()
 	local n = #mons
@@ -289,7 +363,13 @@ local function slideUnit(delta)
 	if n == 1 then
 		local target = base + delta
 		if target >= 1 then
-			hl.dispatch(hl.dsp.focus({ workspace = tostring(target) }))
+			if #hl.get_monitors() > 1 then
+				local focused = hl.get_active_monitor()
+				settleMonitor(mons[1], target)
+				restoreFocus(focused and focused.name or nil)
+			else
+				hl.dispatch(hl.dsp.focus({ workspace = tostring(target) }))
+			end
 		end
 		return
 	end
@@ -315,66 +395,40 @@ local function slideUnit(delta)
 	restoreFocus(focused and focused.name or nil)
 end
 
--- The strip must not keep an empty workspace in the middle of the band:
--- a forward slide that would leave one behind is refused.
---
--- Only the workspaces that stay in the band count. A forward slide
--- moves every workspace of the band one monitor to the left and takes
--- a new one on the right, so with one monitor nothing stays and the
--- slide is always allowed. That is the way GNOME works too: a swipe
--- past the last workspace creates a new one, and the empty workspace
--- that is left behind dies on its own.
-local function edgeBlocked(base, n)
-	for i = 1, n - 1 do
-		local ws = hl.get_workspace(tostring(base + i))
-		if ws and ws.windows == 0 then
-			return true
-		end
-	end
-	return false
-end
-
-local function slideStrip(delta)
-	local mons = monitorsByPosition()
-	local base = stripBase(mons)
-	if not base then
-		return
-	end
-	if delta > 0 and edgeBlocked(base, #mons) then
-		return
-	end
-	if delta < 0 and base <= 1 then
-		return
-	end
-	slideUnit(delta)
-end
-
--- Can the strip move one step in this direction? The same limits as
--- the slide: the left edge of the list is the end, and the band may
--- not keep an empty workspace in the middle. A swipe past the end of
--- the list is not refused: it creates the next workspace, the way
--- GNOME does it.
+-- Allow one empty workspace after the last occupied workspace.
+-- Pinned windows follow the monitor and do not extend this limit.
 local function stripCanSlide(delta)
 	local mons = monitorsByPosition()
 	local base = stripBase(mons)
-	if not base or #mons == 0 then
-		return false
+	if not base then return false end
+	if delta < 0 then return base > 1 end
+
+	local lastOccupied = 0
+	for _, window in ipairs(hl.get_windows()) do
+		local ws = window.workspace
+		if window.mapped and not window.pinned and ws and ws.id then
+			lastOccupied = math.max(lastOccupied, ws.id)
+		end
 	end
-	if delta > 0 then
-		return not edgeBlocked(base, #mons)
-	end
-	return base > 1
+	return base + #mons <= math.max(#mons, lastOccupied + 1)
 end
 
--- Numeric binds slide the window until the focused monitor shows the
--- requested workspace. Deliberate navigation, so the empty-edge limit
--- does not apply; the loop stops if a unit slide stops making
--- progress.
+local function slideStrip(delta)
+	if stripCanSlide(delta) then
+		slideUnit(delta)
+	end
+end
+
+-- Numeric shortcuts use the same limits as a swipe.
 for i = 1, 10 do
 	hl.bind("SUPER + " .. (i % 10), function()
 		local mons = monitorsByPosition()
 		local focused = hl.get_active_monitor()
 		if not focused then
+			return
+		end
+		if game_workspace(focused.active_workspace) then
+			hl.dispatch(hl.dsp.focus({ workspace = tostring(i) }))
 			return
 		end
 		local k = nil
@@ -389,7 +443,7 @@ for i = 1, 10 do
 		end
 		local target = i - (k - 1)
 		local cur = stripBase(mons)
-		while cur and cur < target do
+		while cur and cur < target and stripCanSlide(1) do
 			local before = cur
 			slideUnit(1)
 			cur = stripBase(monitorsByPosition())
@@ -435,7 +489,33 @@ hl.bind("Print", hl.dsp.exec_cmd("screenshot-region"))
 hl.bind("SHIFT + Print", hl.dsp.exec_cmd("screenshot-full"))
 
 -- Mouse: move/resize with SUPER + drag
-hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
+local move_window = hl.dsp.window.drag()
+local awaiting_move_release = false
+local dragged_address
+hl.bind("SUPER + mouse:272", function()
+	local cursor = awaiting_move_release and hl.get_cursor_pos()
+	local result = hl.dispatch(move_window)
+	if awaiting_move_release then
+		awaiting_move_release = false
+		local window = hl.get_active_window()
+		local event = "rshell:workspace-drag:end"
+		if result.ok and dragged_address and window and window.address == dragged_address then
+			event = event .. string.format(":%.3f,%.3f", cursor.x, cursor.y)
+		end
+		dragged_address = nil
+		hl.dispatch(hl.dsp.event(event))
+	else
+		awaiting_move_release = result.request_release == true
+		if result.ok and not result.pass_event and awaiting_move_release then
+			local window = hl.get_active_window()
+			if window and window.address:match("^0x%x+$") then
+				dragged_address = window.address
+				hl.dispatch(hl.dsp.event("rshell:workspace-drag:begin:" .. dragged_address))
+			end
+		end
+	end
+	return result
+end, { mouse = true })
 hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
 -- Trackpad gestures. The 3-finger horizontal swipe drags the
@@ -475,10 +555,8 @@ local STRIP_COMMIT_RATIO = 0.4
 local STRIP_FLICK_VELOCITY = 0.6
 local STRIP_FLICK_PROJECTION = 0.997 / (1 - 0.997) / 1000
 
--- The compositor patch can prepare the layout of a workspace for the
--- monitor it is about to move to. A compositor without the binding
--- keeps the strip working: the refit at the switch stays.
-local canPrepareLayout = hl.ws ~= nil and hl.ws.prepare_layout ~= nil
+-- The patch owns temporary render state for each gesture.
+local strip = hl.ws and hl.ws.begin and hl.ws
 
 -- The width of a monitor in logical pixels. The render offset of a
 -- workspace is in logical pixels, so the geometry of the strip has to
@@ -601,46 +679,25 @@ local function stripNeighbourOffset(drag, nb, travel)
 	return (travel or drag.travel) + edge - owner.x
 end
 
--- The workspaces that the drag forces the compositor to draw. The flag
--- has to survive the release animation: without it the compositor
--- draws the workspaces that slide back behind the apps of the current
--- one. The next drag clears the leftovers.
-local stripForced = {}
-
-local function stripClearForced()
-	for id in pairs(stripForced) do
-		if hl.get_workspace(id) then
-			hl.ws.force_render(id, false)
-		end
-	end
-	stripForced = {}
-end
-
--- Moves the whole strip by the travelled distance. Every workspace
--- gets the same offset, so the band keeps its shape.
---
--- The alpha of a workspace that is not active is zero, and the
--- renderer skips those. The neighbours have to be visible while they
--- slide in, so the drag gives them their alpha back.
 local function stripApply(drag)
-	for i = 1, #drag.ids do
-		local id = tostring(drag.ids[i])
-		if hl.get_workspace(id) then
-			hl.ws.force_render(id, true)
-			hl.ws.set_alpha(id, 1)
-			hl.ws.set_render_offset(id, drag.travel, 0)
-			stripForced[id] = true
+	if not strip then return end
+
+	local function preview(id, offset)
+		local ws = drag.participants[id]
+		if not ws then
+			ws = hl.get_workspace(tostring(id))
+			if not ws or not strip.acquire(drag.generation, ws) then return end
+			drag.participants[id] = ws
 		end
+		strip.preview(drag.generation, ws, offset, 0)
+	end
+
+	for _, id in ipairs(drag.ids) do
+		preview(id, drag.travel)
 	end
 	for _, nb in ipairs(drag.neighbours) do
 		local offset = stripNeighbourOffset(drag, nb)
-		local id = tostring(nb.id)
-		if offset and hl.get_workspace(id) then
-			hl.ws.force_render(id, true)
-			hl.ws.set_alpha(id, 1)
-			hl.ws.set_render_offset(id, offset, 0)
-			stripForced[id] = true
-		end
+		if offset then preview(nb.id, offset) end
 	end
 end
 
@@ -656,26 +713,6 @@ local function stripProjection(drag)
 		return progress + sign * math.abs(velocity) * STRIP_FLICK_PROJECTION
 	end
 	return progress
-end
-
--- The monitor every workspace of the strip is on when the gesture
--- starts. The layout of a workspace goes back to that monitor when the
--- gesture does not commit.
-local function stripOwners(ids, neighbours)
-	local owners = {}
-	local function owner(id)
-		local ws = hl.get_workspace(tostring(id))
-		if ws and ws.monitor then
-			owners[id] = ws.monitor.name
-		end
-	end
-	for _, id in ipairs(ids) do
-		owner(id)
-	end
-	for _, nb in ipairs(neighbours) do
-		owner(nb.id)
-	end
-	return owners
 end
 
 -- The workspaces that change monitor when the strip moves one step,
@@ -712,125 +749,51 @@ local function stripMoves(drag)
 	return moves
 end
 
--- The layout of a workspace that changes monitor is prepared for its
--- destination while the strip slides: the content gets the dimensions
--- of the monitor it lands on, at its own place. The switch then has
--- nothing left to refit, so the content does not resize while it
--- lands. Without it, the refit of the layout is the jank of the
--- cross-monitor swipe.
 local function stripPrepare(drag)
-	if not canPrepareLayout then
-		return
-	end
+	if not strip then return end
+
 	for _, move in ipairs(stripMoves(drag)) do
-		-- A workspace that stays on its monitor has nothing to prepare:
-		-- the layout it has is already the one of its destination.
-		if drag.owners[move.id] ~= move.monitor
-			and drag.prepared[move.id] ~= move.monitor
-			and hl.get_workspace(tostring(move.id))
-		then
-			hl.ws.prepare_layout(tostring(move.id), move.monitor)
-			drag.prepared[move.id] = move.monitor
+		local ws = drag.participants[move.id]
+		local owner = ws and ws.monitor
+		if owner and owner.name ~= move.monitor and drag.prepared[move.id] ~= move.monitor then
+			if strip.prepare_layout(drag.generation, ws, move.monitor) then
+				drag.prepared[move.id] = move.monitor
+			end
 		end
 	end
 end
 
--- The gesture does not commit after all: the layout goes back to the
--- monitor the workspace is on.
 local function stripRestore(drag)
-	if not canPrepareLayout then
-		return
-	end
+	if not strip then return end
+
 	for id in pairs(drag.prepared) do
-		local owner = drag.owners[id]
-		if owner then
-			hl.ws.prepare_layout(tostring(id), owner)
-		end
+		local ws = drag.participants[id]
+		local owner = ws and ws.monitor
+		if owner then strip.prepare_layout(drag.generation, ws, owner) end
 		drag.prepared[id] = nil
 	end
 end
 
--- Puts the workspaces back into their resting state. When animate is
--- true, it animates the workspaces back home; when false, it resets
--- everything instantly.
---
--- The neighbours do not go home: they were never at home, they slide
--- in from outside the band. Their resting place is the edge of the
--- band, so the release slides them back out. They keep the forced
--- rendering while they move, or the compositor draws them behind the
--- apps of the current workspace.
-local function stripRelease(drag, animate)
-	local function home(id, offset)
-		if not hl.get_workspace(id) then
-			return
-		end
-		if animate then
-			hl.ws.animate_render_offset(id, offset, 0)
-		else
-			hl.ws.reset(id)
-			hl.ws.force_render(id, false)
-		end
-	end
-	for i = 1, #drag.ids do
-		home(tostring(drag.ids[i]), 0)
-	end
-	for _, nb in ipairs(drag.neighbours) do
-		local parked = stripNeighbourOffset(drag, nb, 0)
-		home(tostring(nb.id), parked or 0)
-	end
-end
-
--- The commit hands the workspaces over to the compositor: the step
--- moves them between the monitors and the compositor animates it.
---
--- The compositor owns the animation from here. Its switch animation
--- continues from the render offset of the drag (the compositor patch
--- makes it skip the warp to the screen edge), so the content slides
--- from where the finger left it into its new place. Calling the offset
--- animation from here would restart that curve in the middle of the
--- slide, and the content would catch before it settled.
-local function stripCommit(drag)
-	local before = stripBase(monitorsByPosition())
-	slideStrip(drag.step)
-	if stripBase(monitorsByPosition()) == before then
-		-- The slide was refused after all: the workspaces keep their
-		-- monitors, so their layout goes back, and the band slides back
-		-- to where the finger left it.
-		stripRestore(drag)
-		stripRelease(drag, true)
+local function stripRelease(drag, committed)
+	if not strip then return end
+	if not next(drag.participants) then
+		strip.finish(drag.generation)
 		return
 	end
-	-- The neighbour behind the strip goes back to its resting place. It
-	-- sits off the screen, so the reset is invisible. The neighbour in
-	-- front of the strip becomes part of the strip, and the compositor
-	-- slides it in.
-	for _, nb in ipairs(drag.neighbours) do
-		if nb.side < 0 then
-			local id = tostring(nb.id)
-			if hl.get_workspace(id) then
-				hl.ws.reset(id)
-			end
-		end
-	end
-	-- The switch animation moves the outgoing workspaces one screen
-	-- width away and leaves the render offset there. A workspace that
-	-- is still force-rendered is then drawn on the monitor its offset
-	-- box touches, which is the neighbouring screen: a stale window
-	-- appears on the wrong workspace. Drop the flag after the hand-off.
-	-- The offsets stay, the compositor is already animating them home.
-	local function release(id)
-		local s = tostring(id)
-		if hl.get_workspace(s) then
-			hl.ws.force_render(s, false)
-		end
-	end
-	for i = 1, #drag.ids do
-		release(drag.ids[i])
+	if not committed then stripRestore(drag) end
+
+	for _, id in ipairs(drag.ids) do
+		local ws = drag.participants[id]
+		if ws then strip.settle(drag.generation, ws, 0, 0, committed) end
 	end
 	for _, nb in ipairs(drag.neighbours) do
-		release(nb.id)
+		local ws = drag.participants[nb.id]
+		if ws then
+			local incoming = committed and nb.side == drag.step
+			local goal = incoming and 0 or stripNeighbourOffset(drag, nb, 0) or 0
+			strip.settle(drag.generation, ws, goal, 0, incoming)
+		end
 	end
-	stripForced = {}
 end
 
 hl.gesture({
@@ -838,10 +801,7 @@ hl.gesture({
 	direction = "horizontal",
 	action = {
 		start = function(event)
-			-- The leftovers of the last gesture: the release keeps the
-			-- forced rendering while the workspaces slide back, so the
-			-- flag is cleared here, at the start of the next one.
-			stripClearForced()
+			stripDrag = nil
 			local mons = monitorsByPosition()
 			local base = stripBase(mons)
 			if not base or #mons == 0 then
@@ -872,18 +832,14 @@ hl.gesture({
 				-- the band are read from them.
 				monitorList = mons,
 				neighbours = neighbours,
-				-- The monitor every workspace is on, and the monitor
-				-- its layout is prepared for.
-				owners = stripOwners(ids, neighbours),
+				generation = strip and strip.begin(),
+				participants = {},
 				prepared = {},
 				units = units,
 				-- The width of one workspace of the strip.
 				width = width,
 				limit = width,
 				travel = 0,
-				previous = 0,
-				time = event.time_ms,
-				previousTime = event.time_ms,
 				step = 0,
 				-- The history of the gesture, for the velocity.
 				samples = { { time = event.time_ms, delta = 0 } },
@@ -892,6 +848,10 @@ hl.gesture({
 		update = function(event)
 			local drag = stripDrag
 			if not drag then
+				return
+			end
+			if strip and strip.active() ~= drag.generation then
+				stripDrag = nil
 				return
 			end
 			-- The gesture delta is the movement of this event, not the
@@ -903,24 +863,20 @@ hl.gesture({
 			elseif travel < -drag.limit then
 				travel = -drag.limit
 			end
-			if drag.step == 0 and math.abs(travel) > 4 then
-				-- Fingers left push the strip forward, fingers right pull
-				-- it back.
-				drag.step = travel < 0 and 1 or -1
+			local step = 0
+			if math.abs(travel) > 4 then
+				step = travel < 0 and 1 or -1
+				if not stripCanSlide(step) then
+					travel = 0
+					step = 0
+				end
 			end
-			if drag.step ~= 0 and not stripCanSlide(drag.step) then
-				-- The band cannot move this way: the swipe is refused,
-				-- so the content stays where it is instead of showing
-				-- the workspace on the other side of the edge.
-				stripDrag = nil
+			if drag.step ~= step then
 				stripRestore(drag)
-				stripRelease(drag, true)
-				return
+				drag.samples = { { time = event.time_ms, delta = 0 } }
 			end
-			drag.previous = drag.travel
-			drag.previousTime = drag.time
+			drag.step = step
 			drag.travel = travel
-			drag.time = event.time_ms
 			-- The velocity history: the samples of the last
 			-- STRIP_FLICK_MS, the same window the shell keeps.
 			table.insert(drag.samples, { time = event.time_ms, delta = event.delta.x })
@@ -932,7 +888,7 @@ hl.gesture({
 			-- workspaces that change monitor is prepared for their
 			-- destination now, so the switch does not have to refit
 			-- them. A gesture that turns back gets the layout back.
-			if math.abs(stripProjection(drag)) >= STRIP_COMMIT_RATIO then
+			if -drag.step * stripProjection(drag) >= STRIP_COMMIT_RATIO then
 				stripPrepare(drag)
 			else
 				stripRestore(drag)
@@ -941,37 +897,21 @@ hl.gesture({
 		finish = function(event)
 			local drag = stripDrag
 			stripDrag = nil
-			if not drag or drag.step == 0 then
-				if drag then
-					-- No real swipe: nothing committed, so animate
-					-- back home.
-					stripRelease(drag, true)
-				end
+			if not drag or (strip and strip.active() ~= drag.generation) then
 				return
 			end
-			-- The commit follows the shell: a slow drag commits when it
-			-- has covered 40 % of a workspace, a flick commits on its own
-			-- because the velocity projects the end position past the
-			-- snap point.
-			local projected = stripProjection(drag)
-			if math.abs(projected) >= STRIP_COMMIT_RATIO then
-				stripCommit(drag)
-			else
-				-- Cancelled swipe: nothing moved between monitors, so
-				-- the strip animates the workspaces back home. The
-				-- layout of the workspaces goes back with it.
-				stripRestore(drag)
-				stripRelease(drag, true)
+
+			local commit = not event.cancelled and drag.step ~= 0
+				and -drag.step * stripProjection(drag) >= STRIP_COMMIT_RATIO
+				and stripCanSlide(drag.step)
+			if commit then
+				local before = stripBase(monitorsByPosition())
+				slideStrip(drag.step)
+				commit = stripBase(monitorsByPosition()) == before + drag.step
 			end
+			stripRelease(drag, commit)
 		end,
 	},
-})
-hl.gesture({
-	fingers = 3,
-	direction = "up",
-	action = function()
-		hl.exec_cmd("quickshell -c shell ipc call overview toggle")
-	end,
 })
 hl.gesture({
 	fingers = 4,
@@ -1089,7 +1029,7 @@ local function advanceStrip(monitor, delta)
 	for _, mon in ipairs(monitorsByPosition()) do
 		if mon.name ~= monitor then
 			local ws = mon.active_workspace
-			if ws and ws.id > 0 then
+			if ws and ws.id and ws.id > 0 then
 				local target = tostring(ws.id + delta)
 				if hl.get_workspace(target) then
 					hl.dispatch(hl.dsp.workspace.move({ workspace = target, monitor = mon.name }))
@@ -1106,11 +1046,16 @@ local function focusMonitorByName(name)
 end
 
 hl.on("window.fullscreen", function(w)
+	-- Games already have a dedicated workspace outside the numbered strip.
+	if game_workspace(w.workspace) then
+		return
+	end
 	local mode = w.fullscreen
 	local origin = fullscreenOrigins[w.address]
 	if mode == 2 and not origin then
 		local monitor = w.monitor and w.monitor.name or nil
-		local id = w.workspace.id
+		local id = w.workspace and w.workspace.id
+		if not id or id <= 0 then return end
 		local others = workspaceWindows(id)
 		-- The fullscreened window is the only window of its workspace:
 		-- it is fullscreened in place and the list keeps its shape.
@@ -1180,31 +1125,36 @@ end)
 local compactScheduled = false
 
 local function compactWorkspaces()
-	local ids = {}
+	local seen = {}
 	for _, ws in ipairs(hl.get_workspaces()) do
-		-- A renamed workspace has no numbered id: the field is nil.
-		if ws.id and ws.id > 0 then
-			table.insert(ids, ws.id)
-		end
+		if ws.id and ws.id > 0 then seen[ws.id] = true end
 	end
-	table.sort(ids)
-	for target, id in ipairs(ids) do
-		if id ~= target and not hl.get_workspace(tostring(target)) then
-			hl.dispatch(hl.dsp.workspace.change_id({ workspace = tostring(id), id = target }))
-		end
-	end
-end
-
--- The fullscreen isolation leaves a hole on purpose: the origin
--- workspace is emptied and reaped, and the content above it moves one
--- id up until the window leaves fullscreen. Do not close that hole.
-local function fullscreenHoldsHole()
+	-- Keep a slot for each fullscreen return. Close the other gaps.
 	for _, origin in pairs(fullscreenOrigins) do
-		if origin.shifted then
-			return true
+		if origin.shifted and seen[origin.workspace] == nil then
+			seen[origin.workspace] = false
 		end
 	end
-	return false
+
+	local ids = {}
+	for id in pairs(seen) do table.insert(ids, id) end
+	table.sort(ids)
+
+	local targets = {}
+	for target, id in ipairs(ids) do
+		if seen[id] and id ~= target then
+			local result = hl.dispatch(hl.dsp.workspace.change_id({ workspace = tostring(id), id = target }))
+			if not result.ok then break end
+			tiled_workspaces[target] = tiled_workspaces[id]
+			tiled_workspaces[id] = nil
+			if float_dir then os.remove(float_dir .. "/" .. id) end
+			sync_float_marker(hl.get_workspace(tostring(target)))
+		end
+		targets[id] = target
+	end
+	for _, origin in pairs(fullscreenOrigins) do
+		origin.workspace = targets[origin.workspace] or origin.workspace
+	end
 end
 
 scheduleCompact = function(delay)
@@ -1219,18 +1169,18 @@ scheduleCompact = function(delay)
 			scheduleCompact(250)
 			return
 		end
-		if fullscreenHoldsHole() then
-			-- The hole is the fullscreen isolation. The unfullscreen
-			-- and close paths schedule another pass once it is gone.
-			return
-		end
 		compactWorkspaces()
 	end, { timeout = delay, type = "oneshot" })
 end
 
-hl.on("workspace.removed", function()
+local function onWorkspaceChanged()
 	scheduleCompact(300)
-end)
+end
+
+hl.on("workspace.removed", onWorkspaceChanged)
+hl.on("workspace.active", onWorkspaceChanged)
+hl.on("window.close", onWorkspaceChanged)
+hl.on("window.move_to_workspace", onWorkspaceChanged)
 
 -- Normalize the workspaces that already exist, e.g. after a reload.
 -- On a fresh start the list is empty or already packed.

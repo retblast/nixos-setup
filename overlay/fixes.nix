@@ -23,31 +23,10 @@ let
           ./patches/thermald-2.5.12-rapl-dual-path-sync.patch
         ];
       });
-      # 0.57 reaps empty workspaces without help: the workspace list
-      # holds weak references, and only the monitor's active workspace,
-      # the windows and the persistent flag hold strong ones. A
-      # workspace that is demoted empty is destroyed right away, so the
-      # 0.56.2 inert-workspace patch is gone with the old CWorkspace.
-      #
-      # The strip-swipe patch adds what a 1:1 workspace swipe across
-      # monitors needs: Lua bindings for the render offset, the alpha
-      # and the forced rendering of a workspace, plus the renderer rule
-      # that draws a force-rendered workspace on every monitor its
-      # offset box touches. Without the renderer rule the strip stops
-      # at the monitor border, because the compositor draws a workspace
-      # only on the monitor that owns it.
       hyprland = prev.hyprland.overrideAttrs (old: {
-        patches = (old.patches or []) ++ [
-          ./patches/hyprland-0.57.0-strip-swipe.patch
-        ];
-      });
-      # Quickshell 0.3.2 does not handle Hyprland's changeworkspaceid
-      # event, which the dynamic workspace numbering uses. Without this
-      # patch the workspace model keeps the old id, and the next
-      # createworkspacev2 at that name corrupts the entry.
-      quickshell = prev.quickshell.overrideAttrs (old: {
-        patches = (old.patches or []) ++ [
-          ./patches/quickshell-0.3.2-changeworkspaceid.patch
+        patches = (old.patches or [ ]) ++ [
+          ./patches/0001-strip-repair-render-selection-layout-preparation-and.patch
+          ./patches/0002-lua-publish-workspace-id-changes.patch
         ];
       });
       # TODO: apply this as overlay somehow on flake.nix

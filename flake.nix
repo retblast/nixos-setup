@@ -4,12 +4,13 @@
   inputs = {
     # nixpkgs.url = "nixpkgs/46db2e09e1d3f113a13c0d7b81e2f221c63b8ce9";
     # nixOS unstable, which is what I actually run
+    # Update it manually when you want a new one: nix flake update nixpkgs
     nixpkgs.url = "nixpkgs/nixos-unstable";
     # nixpkgs.url = "github:NixOS/nixpkgs/pull/485055/head";
     # I use this for things I need the stable version for
     # Basically, easy "forwardporting"
     nixpkgs-stable.url = "nixpkgs/nixos-26.05";
-    nixpkgs-fixed-opencode.url = "github:NixOS/nixpkgs/99b76fd9b396189197d2ecce519ab6d7cd522ab5";
+    nixpkgs-fixed-opencode.url = "github:NixOS/nixpkgs/61c83fda3b06da0749418ca22013faff52962629";
 
     # As of writing, 6th december 2025, nixpkgs has pyannote-audio 4.0.1, which doesn't work with whisperX
     # TODO: https://github.com/m-bain/whisperX/issues/1241
@@ -25,7 +26,12 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    nix-vscode-extensions.url = "github:nix-community/nix-vscode-extensions";
+    nix-vscode-extensions = {
+      url = "github:nix-community/nix-vscode-extensions";
+      # Build the extensions with our nixpkgs. The upstream overlay already
+      # uses "final", so this only drops the second nixpkgs from the lock.
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nix-index-database = {
       url = "github:Mic92/nix-index-database";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -63,6 +69,7 @@
         overlays = [
           # TODO: Someday get how the n-v-e overlay works/is constructed
           nix-vscode-extensions.overlays.default
+          (builtins.getFlake "git+file:///home/retblast/Documents/SoftwareDevelopment/rshell?rev=c4d9f120bffe52d56e5556e8710293ebe66f7a4b").overlays.default
         ]
         ++ import ./overlay { inherit inputs system; };
         system = "x86_64-linux";

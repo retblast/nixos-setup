@@ -12,11 +12,9 @@
     ./envvars.nix
     ./fish.nix
     ./deskEnv-config.nix
-    ./shell-theme.nix
+    ./hyprland.nix
     ./workarounds.nix
     ./mpv.nix
-    ./hyprland.nix
-    ./quickshell
     #TODO: I might have to fix this when using home manager as standalone
     inputs.nix-index-database.homeModules.nix-index
 
@@ -68,7 +66,7 @@
 
   # Firefox settings
   programs.firefox = {
-    enable = true;
+    enable = false;
     configPath = "${config.xdg.configHome}/mozilla/firefox";
     policies = {
       Preferences = {
@@ -91,12 +89,14 @@
   # services.easyeffects.package = pkgs.usable-easyeffects.easyeffects;
 
 
-  services.psd = {
+  # QT look on gnome
+  qt = {
+    style.name = "kde";
+  }
+  // lib.mkIf (taihouConfig.services.desktopManager.gnome.enable) {
     enable = true;
-    backupLimit = 2;
+    platformTheme.name = "adwaita";
   };
-
-  # QT theming is handled in deskEnv-config.nix (single source).
 
   programs.yt-dlp = {
     enable = true;

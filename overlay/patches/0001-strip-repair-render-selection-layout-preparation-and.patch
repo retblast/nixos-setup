@@ -1,0 +1,1879 @@
+From 69e5a6620fd5c9193d7c5bbc0ccfc024308a4c6e Mon Sep 17 00:00:00 2001
+From: Gentoo Setup Repair <repair@localhost>
+Date: Wed, 18 Nov 2026 00:06:29 -0500
+Subject: [PATCH 1/2] strip: repair render selection, layout preparation and
+ gesture state
+
+The custom workspace strip wrote compositor state directly from Lua. The
+state could outlive a cancelled gesture, and three render decisions did
+not match the dragged geometry.
+
+Render selection now checks the forced workspace before the stock
+visibility test. The owner monitor keeps the upstream path, so a
+fullscreen window stays visible on its own output. Fullscreen content of
+a forced workspace is rejected on a foreign output. The extra
+per-workspace traversal in the monitor pass is removed: the offset-aware
+predicate selects the strip content once.
+
+The workspace switch animation starts from the dragged offset and every
+animation style now assigns a resting goal. The fade branch no longer
+strands a nonzero offset, and the layout preparation keeps the tiled and
+the floating work area origins separate.
+
+The new Strip manager owns the temporary values: render offset, alpha,
+forced rendering and prepared layouts. Every mutation is gated by a
+transaction generation, and settle completion follows the animation end
+callbacks instead of a fixed delay. The Lua binding set exposes the
+transaction as hl.ws.
+---
+ .../WorkspaceAnimationController.cpp          |  75 ++-
+ .../lua/bindings/LuaBindingsInternal.hpp      |   1 +
+ .../lua/bindings/LuaBindingsRegistration.cpp  |   1 +
+ src/config/lua/bindings/LuaBindingsStrip.cpp  | 171 +++++++
+ src/layout/space/Space.cpp                    |  30 +-
+ src/layout/space/Space.hpp                    |   9 +
+ src/render/Renderer.cpp                       |  35 +-
+ src/render/strip/Strip.cpp                    | 481 ++++++++++++++++++
+ src/render/strip/Strip.hpp                    | 131 +++++
+ src/render/strip/StripPolicy.cpp              |  35 ++
+ src/render/strip/StripPolicy.hpp              |  44 ++
+ tests/render/StripPolicy.cpp                  |  98 ++++
+ tests/render/StripSceneTraversal.cpp          | 143 ++++++
+ tests/render/StripTransaction.cpp             | 369 ++++++++++++++
+ 14 files changed, 1596 insertions(+), 27 deletions(-)
+ create mode 100644 src/config/lua/bindings/LuaBindingsStrip.cpp
+ create mode 100644 src/render/strip/Strip.cpp
+ create mode 100644 src/render/strip/Strip.hpp
+ create mode 100644 src/render/strip/StripPolicy.cpp
+ create mode 100644 src/render/strip/StripPolicy.hpp
+ create mode 100644 tests/render/StripPolicy.cpp
+ create mode 100644 tests/render/StripSceneTraversal.cpp
+ create mode 100644 tests/render/StripTransaction.cpp
+
+diff --git a/src/animation/WorkspaceAnimationController.cpp b/src/animation/WorkspaceAnimationController.cpp
+index 1dd3b30..b777cb4 100644
+--- a/src/animation/WorkspaceAnimationController.cpp
++++ b/src/animation/WorkspaceAnimationController.cpp
+@@ -11,6 +11,8 @@
+ #include "../layout/target/Target.hpp"
+ #include "../output/Monitor.hpp"
+ #include "../managers/fullscreen/FullscreenController.hpp"
++#include "../render/strip/Strip.hpp"
++#include "../render/strip/StripPolicy.hpp"
+ #include "wlr-layer-shell-unstable-v1.hpp"
+ 
+ #include <hyprutils/string/VarList.hpp>
+@@ -24,6 +26,13 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+ 
+     const bool IN = type == ANIMATION_TYPE_IN;
+ 
++    // A workspace of the strip can be drawn at an offset because the drag
++    // moves its render offset. The switch animation continues from that
++    // offset instead of warping to a screen edge first. The transaction
++    // marker is required: a leftover forced-render flag alone must not
++    // change an ordinary switch.
++    const bool CONTINUEFROMOFFSET = Render::Strip::continuesFromOffset(Render::Strip::manager().owns(ws), ws->m_renderOffset->value());
++
+     if (!instant) {
+         const std::string ANIMNAME = std::format("{}{}", ws->type() == ::Workspace::eWorkspaceType::SPECIAL ? "specialWorkspace" : "workspaces", IN ? "In" : "Out");
+ 
+@@ -78,61 +87,83 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+         } catch (std::exception& e) { LOG(Log::ERR, "Error in startAnim: invalid percentage"); }
+     }
+ 
++    const auto XDISTANCE = (PMONITOR->m_size.x + *PWORKSPACEGAP) * (movePerc / 100.F);
++    const auto YDISTANCE = (PMONITOR->m_size.y + *PWORKSPACEGAP) * (movePerc / 100.F);
++
+     if (ANIMSTYLE.starts_with("slidefade")) {
+-        ws->m_alpha->setValueAndWarp(1.F);
+-        ws->m_renderOffset->setValueAndWarp(Vector2D(0, 0));
++        if (!CONTINUEFROMOFFSET)
++            ws->m_renderOffset->setValueAndWarp(Vector2D(0, 0));
+ 
+         if (vert) {
+             if (IN) {
+-                ws->m_alpha->setValueAndWarp(0.F);
+-                ws->m_renderOffset->setValueAndWarp(Vector2D(0.0, (left ? PMONITOR->m_size.y : -PMONITOR->m_size.y) * (movePerc / 100.F)));
++                if (!CONTINUEFROMOFFSET) {
++                    ws->m_alpha->setValueAndWarp(0.F);
++                    ws->m_renderOffset->setValueAndWarp(Vector2D(0.0, left ? YDISTANCE : -YDISTANCE));
++                }
+                 *ws->m_alpha        = 1.F;
+                 *ws->m_renderOffset = Vector2D(0, 0);
+             } else {
+                 ws->m_alpha->setValueAndWarp(1.F);
+-                *ws->m_alpha        = 0.F;
+-                *ws->m_renderOffset = Vector2D(0.0, (left ? -PMONITOR->m_size.y : PMONITOR->m_size.y) * (movePerc / 100.F));
++                *ws->m_alpha = 0.F;
++                const auto OUTDISTANCE = CONTINUEFROMOFFSET ? (ws->m_renderOffset->value().y < 0 ? -YDISTANCE : YDISTANCE) : (left ? -YDISTANCE : YDISTANCE);
++                *ws->m_renderOffset    = Vector2D(0.0, OUTDISTANCE);
+             }
+         } else {
+             if (IN) {
+-                ws->m_alpha->setValueAndWarp(0.F);
+-                ws->m_renderOffset->setValueAndWarp(Vector2D((left ? PMONITOR->m_size.x : -PMONITOR->m_size.x) * (movePerc / 100.F), 0.0));
++                if (!CONTINUEFROMOFFSET) {
++                    ws->m_alpha->setValueAndWarp(0.F);
++                    ws->m_renderOffset->setValueAndWarp(Vector2D(left ? XDISTANCE : -XDISTANCE, 0.0));
++                }
+                 *ws->m_alpha        = 1.F;
+                 *ws->m_renderOffset = Vector2D(0, 0);
+             } else {
+                 ws->m_alpha->setValueAndWarp(1.F);
+-                *ws->m_alpha        = 0.F;
+-                *ws->m_renderOffset = Vector2D((left ? -PMONITOR->m_size.x : PMONITOR->m_size.x) * (movePerc / 100.F), 0.0);
++                *ws->m_alpha = 0.F;
++                const auto OUTDISTANCE = CONTINUEFROMOFFSET ? (ws->m_renderOffset->value().x < 0 ? -XDISTANCE : XDISTANCE) : (left ? -XDISTANCE : XDISTANCE);
++                *ws->m_renderOffset    = Vector2D(OUTDISTANCE, 0.0);
+             }
+         }
+     } else if (ANIMSTYLE == "fade") {
+-        ws->m_renderOffset->setValueAndWarp(Vector2D(0, 0));
++        if (!CONTINUEFROMOFFSET)
++            ws->m_renderOffset->setValueAndWarp(Vector2D(0, 0));
+ 
+         if (IN) {
+-            ws->m_alpha->setValueAndWarp(0.F);
++            if (!CONTINUEFROMOFFSET)
++                ws->m_alpha->setValueAndWarp(0.F);
+             *ws->m_alpha = 1.F;
+         } else {
+             ws->m_alpha->setValueAndWarp(1.F);
+             *ws->m_alpha = 0.F;
+         }
++
++        // The fade style never showed the offset. A workspace that the
++        // drag brought in still has to reach a defined resting state.
++        if (Render::Strip::offsetGoalDue(ws->m_renderOffset->isBeingAnimated(), ws->m_renderOffset->goal()))
++            *ws->m_renderOffset = Vector2D(0, 0);
+     } else if (vert) {
+-        const auto YDISTANCE = (PMONITOR->m_size.y + *PWORKSPACEGAP) * (movePerc / 100.F);
+         ws->m_alpha->setValueAndWarp(1.F);
+ 
+         if (IN) {
+-            ws->m_renderOffset->setValueAndWarp(Vector2D(0.0, left ? YDISTANCE : -YDISTANCE));
+-            *ws->m_renderOffset = Vector2D(0, 0);
+-        } else
+-            *ws->m_renderOffset = Vector2D(0.0, left ? -YDISTANCE : YDISTANCE);
++            if (!CONTINUEFROMOFFSET)
++                ws->m_renderOffset->setValueAndWarp(Vector2D(0.0, left ? YDISTANCE : -YDISTANCE));
++            if (Render::Strip::offsetGoalDue(ws->m_renderOffset->isBeingAnimated(), ws->m_renderOffset->goal()))
++                *ws->m_renderOffset = Vector2D(0, 0);
++        } else {
++            const auto OUTDISTANCE = CONTINUEFROMOFFSET ? (ws->m_renderOffset->value().y < 0 ? -YDISTANCE : YDISTANCE) : (left ? -YDISTANCE : YDISTANCE);
++            *ws->m_renderOffset    = Vector2D(0.0, OUTDISTANCE);
++        }
+     } else {
+-        const auto XDISTANCE = (PMONITOR->m_size.x + *PWORKSPACEGAP) * (movePerc / 100.F);
+         ws->m_alpha->setValueAndWarp(1.F);
+ 
+         if (IN) {
+-            ws->m_renderOffset->setValueAndWarp(Vector2D(left ? XDISTANCE : -XDISTANCE, 0.0));
+-            *ws->m_renderOffset = Vector2D(0, 0);
+-        } else
+-            *ws->m_renderOffset = Vector2D(left ? -XDISTANCE : XDISTANCE, 0.0);
++            if (!CONTINUEFROMOFFSET)
++                ws->m_renderOffset->setValueAndWarp(Vector2D(left ? XDISTANCE : -XDISTANCE, 0.0));
++            if (Render::Strip::offsetGoalDue(ws->m_renderOffset->isBeingAnimated(), ws->m_renderOffset->goal()))
++                *ws->m_renderOffset = Vector2D(0, 0);
++        } else {
++            const auto OUTDISTANCE = CONTINUEFROMOFFSET ? (ws->m_renderOffset->value().x < 0 ? -XDISTANCE : XDISTANCE) : (left ? -XDISTANCE : XDISTANCE);
++            *ws->m_renderOffset    = Vector2D(OUTDISTANCE, 0.0);
++        }
+     }
+ 
+     if (ws->type() == ::Workspace::eWorkspaceType::SPECIAL) {
+diff --git a/src/config/lua/bindings/LuaBindingsInternal.hpp b/src/config/lua/bindings/LuaBindingsInternal.hpp
+index 86750d4..1264f7c 100644
+--- a/src/config/lua/bindings/LuaBindingsInternal.hpp
++++ b/src/config/lua/bindings/LuaBindingsInternal.hpp
+@@ -211,6 +211,7 @@ namespace Config::Lua::Bindings::Internal {
+     void registerQueryBindings(lua_State* L);
+     void registerNotificationBindings(lua_State* L);
+     void registerConfigRuleBindings(lua_State* L, CConfigManager* mgr);
++    void registerStripBindings(lua_State* L, CConfigManager* mgr);
+     void registerBindingsImpl(lua_State* L, CConfigManager* mgr);
+     void registerDispatcherBindings(lua_State* L);
+ }
+diff --git a/src/config/lua/bindings/LuaBindingsRegistration.cpp b/src/config/lua/bindings/LuaBindingsRegistration.cpp
+index 2a5dc21..6536c6e 100644
+--- a/src/config/lua/bindings/LuaBindingsRegistration.cpp
++++ b/src/config/lua/bindings/LuaBindingsRegistration.cpp
+@@ -46,6 +46,7 @@ void Internal::registerBindingsImpl(lua_State* L, CConfigManager* mgr) {
+     Internal::registerQueryBindings(L);
+     Internal::registerDispatcherBindings(L);
+     Internal::registerNotificationBindings(L);
++    Internal::registerStripBindings(L, mgr);
+ 
+     lua_setglobal(L, "hl");
+ 
+diff --git a/src/config/lua/bindings/LuaBindingsStrip.cpp b/src/config/lua/bindings/LuaBindingsStrip.cpp
+new file mode 100644
+index 0000000..2cfe53a
+--- /dev/null
++++ b/src/config/lua/bindings/LuaBindingsStrip.cpp
+@@ -0,0 +1,171 @@
++#include "LuaBindingsInternal.hpp"
++#include "Check.hpp"
++
++#include "../../../render/strip/Strip.hpp"
++#include "../../../state/MonitorState.hpp"
++#include "../../../state/WorkspaceState.hpp"
++
++#include <cmath>
++
++using namespace Config;
++using namespace Config::Lua;
++using namespace Config::Lua::Bindings;
++
++// Strip swipe support.
++//
++// The Lua policy owns the gesture geometry and the commit decision. The
++// compositor owns every temporary value the gesture writes: render offset,
++// alpha, forced rendering and prepared layouts. A transaction generation
++// gates every mutation, so a callback of an old gesture can never touch the
++// state of a new one.
++//
++// Selectors are workspace objects or workspace selectors. A missing or
++// expired workspace is a normal cancellation case and returns false.
++// Malformed input is reported as a configuration error.
++
++namespace {
++    std::expected<uint64_t, std::string> stripGeneration(lua_State* L, int idx, const char* fn) {
++        const auto GENERATION = Check::integer(L, idx);
++        if (!GENERATION)
++            return std::unexpected(std::format("bad generation: {}", GENERATION.error()));
++
++        if (*GENERATION <= 0)
++            return std::unexpected("generation must be positive");
++
++        return sc<uint64_t>(*GENERATION);
++    }
++
++    PHLWORKSPACE stripWorkspace(lua_State* L, int idx, const char* fn) {
++        return Internal::workspaceFromLuaSelectorOrObject(L, idx, fn);
++    }
++
++    int pushBool(lua_State* L, bool value) {
++        lua_pushboolean(L, value);
++        return 1;
++    }
++
++    int hlStripBegin(lua_State* L) {
++        lua_pushinteger(L, sc<lua_Integer>(Render::Strip::manager().begin()));
++        return 1;
++    }
++
++    int hlStripAcquire(lua_State* L) {
++        const auto GENERATION = stripGeneration(L, 1, "hl.ws.acquire");
++        if (!GENERATION)
++            return Internal::configError(L, std::format("hl.ws.acquire: {}", GENERATION.error()));
++
++        const auto WORKSPACE = stripWorkspace(L, 2, "hl.ws.acquire");
++        if (!WORKSPACE)
++            return pushBool(L, false);
++
++        return pushBool(L, Render::Strip::manager().acquire(*GENERATION, WORKSPACE));
++    }
++
++    int hlStripPreview(lua_State* L) {
++        const auto GENERATION = stripGeneration(L, 1, "hl.ws.preview");
++        if (!GENERATION)
++            return Internal::configError(L, std::format("hl.ws.preview: {}", GENERATION.error()));
++
++        const auto WORKSPACE = stripWorkspace(L, 2, "hl.ws.preview");
++        if (!WORKSPACE)
++            return pushBool(L, false);
++
++        const auto X = Check::number(L, 3);
++        if (!X)
++            return Internal::configError(L, std::format("hl.ws.preview: bad x: {}", X.error()));
++
++        const auto Y = Check::number(L, 4);
++        if (!Y)
++            return Internal::configError(L, std::format("hl.ws.preview: bad y: {}", Y.error()));
++
++        if (!std::isfinite(*X) || !std::isfinite(*Y))
++            return Internal::configError(L, "hl.ws.preview: offset must be finite");
++
++        return pushBool(L, Render::Strip::manager().preview(*GENERATION, WORKSPACE, Vector2D{*X, *Y}));
++    }
++
++    int hlStripPrepareLayout(lua_State* L) {
++        const auto GENERATION = stripGeneration(L, 1, "hl.ws.prepare_layout");
++        if (!GENERATION)
++            return Internal::configError(L, std::format("hl.ws.prepare_layout: {}", GENERATION.error()));
++
++        const auto WORKSPACE = stripWorkspace(L, 2, "hl.ws.prepare_layout");
++        if (!WORKSPACE)
++            return pushBool(L, false);
++
++        const auto MONITOR = Internal::monitorFromLuaSelectorOrObject(L, 3, "hl.ws.prepare_layout");
++        if (!MONITOR)
++            return pushBool(L, false);
++
++        return pushBool(L, Render::Strip::manager().prepareLayout(*GENERATION, WORKSPACE, MONITOR));
++    }
++
++    int hlStripSettle(lua_State* L) {
++        const auto GENERATION = stripGeneration(L, 1, "hl.ws.settle");
++        if (!GENERATION)
++            return Internal::configError(L, std::format("hl.ws.settle: {}", GENERATION.error()));
++
++        const auto WORKSPACE = stripWorkspace(L, 2, "hl.ws.settle");
++        if (!WORKSPACE)
++            return pushBool(L, false);
++
++        const auto X = Check::number(L, 3);
++        if (!X)
++            return Internal::configError(L, std::format("hl.ws.settle: bad x: {}", X.error()));
++
++        const auto Y = Check::number(L, 4);
++        if (!Y)
++            return Internal::configError(L, std::format("hl.ws.settle: bad y: {}", Y.error()));
++
++        if (!std::isfinite(*X) || !std::isfinite(*Y))
++            return Internal::configError(L, "hl.ws.settle: goal must be finite");
++
++        bool committed = false;
++        if (!lua_isnil(L, 5)) {
++            const auto COMMITTED = Check::boolean(L, 5);
++            if (!COMMITTED)
++                return Internal::configError(L, std::format("hl.ws.settle: bad commit flag: {}", COMMITTED.error()));
++            committed = *COMMITTED;
++        }
++
++        return pushBool(L, Render::Strip::manager().settle(*GENERATION, WORKSPACE, Vector2D{*X, *Y}, committed));
++    }
++
++    int hlStripFinish(lua_State* L) {
++        const auto GENERATION = stripGeneration(L, 1, "hl.ws.finish");
++        if (!GENERATION)
++            return Internal::configError(L, std::format("hl.ws.finish: {}", GENERATION.error()));
++
++        return pushBool(L, Render::Strip::manager().finish(*GENERATION));
++    }
++
++    int hlStripAbort(lua_State* L) {
++        return pushBool(L, Render::Strip::manager().abort());
++    }
++
++    int hlStripActive(lua_State* L) {
++        const auto GENERATION = Render::Strip::manager().generation();
++        if (!GENERATION) {
++            lua_pushnil(L);
++            return 1;
++        }
++
++        lua_pushinteger(L, sc<lua_Integer>(*GENERATION));
++        return 1;
++    }
++}
++
++void Internal::registerStripBindings(lua_State* L, CConfigManager*) {
++    lua_newtable(L);
++
++    Internal::setFn(L, "begin", hlStripBegin);
++    Internal::setFn(L, "acquire", hlStripAcquire);
++    Internal::setFn(L, "preview", hlStripPreview);
++    Internal::setFn(L, "prepare_layout", hlStripPrepareLayout);
++    Internal::setFn(L, "settle", hlStripSettle);
++    Internal::setFn(L, "finish", hlStripFinish);
++    Internal::setFn(L, "abort", hlStripAbort);
++    Internal::setFn(L, "active", hlStripActive);
++
++    lua_setfield(L, -2, "ws");
++}
+diff --git a/src/layout/space/Space.cpp b/src/layout/space/Space.cpp
+index d7c6532..4e29332 100644
+--- a/src/layout/space/Space.cpp
++++ b/src/layout/space/Space.cpp
+@@ -9,6 +9,7 @@
+ #include "../../config/ConfigValue.hpp"
+ #include "../../event/EventBus.hpp"
+ #include "../../output/Monitor.hpp"
++#include "../../render/strip/StripPolicy.hpp"
+ 
+ using namespace Layout;
+ 
+@@ -80,9 +81,15 @@ void CSpace::recheckWorkArea() {
+         return;
+     }
+ 
++    workAreasFor(m_parent->m_monitor.lock(), m_workArea, m_floatingWorkArea);
++}
++
++// The work areas of a monitor: the monitor without its reserved area,
++// without the gaps. The tiled and the floating area have their own gaps.
++void CSpace::workAreasFor(PHLMONITOR monitor, CBox& tiled, CBox& floating) {
+     const auto  WORKSPACERULE = Config::workspaceRuleMgr()->getWorkspaceRuleFor(m_parent.lock()).value_or(Config::CWorkspaceRule{});
+ 
+-    auto        workArea = m_parent->m_monitor->logicalBoxMinusReserved();
++    auto        workArea = monitor->logicalBoxMinusReserved();
+ 
+     static auto PGAPSOUTDATA   = CConfigValue<Config::IComplexConfigValue>("general:gaps_out");
+     static auto PFLOATGAPSDATA = CConfigValue<Config::IComplexConfigValue>("general:float_gaps");
+@@ -102,8 +109,25 @@ void CSpace::recheckWorkArea() {
+     reservedFloatGaps.applyip(floatWorkArea);
+     reservedGaps.applyip(workArea);
+ 
+-    m_workArea         = workArea;
+-    m_floatingWorkArea = floatWorkArea;
++    tiled    = workArea;
++    floating = floatWorkArea;
++}
++
++// Prepares the layout of a workspace for a monitor it is about to move to.
++// The destination sizes are used, each work area keeps its own origin.
++// Same-monitor preparation is idempotent.
++void CSpace::prepareForMonitor(PHLMONITOR monitor) {
++    if (!m_parent || !monitor)
++        return;
++
++    CBox tiled, floating;
++    workAreasFor(monitor, tiled, floating);
++
++    m_workArea         = Render::Strip::workAreaKeepingOrigin(m_workArea, tiled);
++    m_floatingWorkArea = Render::Strip::workAreaKeepingOrigin(m_floatingWorkArea, floating);
++
++    if (m_algorithm)
++        m_algorithm->recalculate(RECALCULATE_REASON_UNKNOWN);
+ }
+ 
+ const CBox& CSpace::workArea(bool floating) const {
+diff --git a/src/layout/space/Space.hpp b/src/layout/space/Space.hpp
+index 583cc53..056cf1f 100644
+--- a/src/layout/space/Space.hpp
++++ b/src/layout/space/Space.hpp
+@@ -44,6 +44,11 @@ namespace Layout {
+         void                            setAlgorithmProvider(SP<CAlgorithm> algo);
+         void                            recheckWorkArea();
+ 
++        // Prepares the layout of the workspace for a monitor it is about to
++        // move to: the dimensions of that monitor are used, each work area
++        // keeps its own origin. Used by the strip transaction.
++        void                            prepareForMonitor(PHLMONITOR monitor);
++
+         void                            moveTargetInDirection(SP<ITarget> t, Math::eDirection dir, bool silent);
+ 
+         void                            recalculate(eRecalculateReason reason = RECALCULATE_REASON_UNKNOWN);
+@@ -68,6 +73,10 @@ namespace Layout {
+       private:
+         CSpace(PHLWORKSPACE parent);
+ 
++        // The work areas of a monitor: the tiled one and the floating one,
++        // each with its own gaps.
++        void                     workAreasFor(PHLMONITOR monitor, CBox& tiled, CBox& floating);
++
+         WP<CSpace>               m_self;
+ 
+         std::vector<WP<ITarget>> m_targets;
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index a748a54..5ec6a1d 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -54,6 +54,7 @@
+ #include "scene/MonitorScene.hpp"
+ #include "scene/SceneSelection.hpp"
+ #include "SceneResources.hpp"
++#include "strip/StripPolicy.hpp"
+ #include "../debug/log/Logger.hpp"
+ #include "../protocols/ColorManagement.hpp"
+ #include "../protocols/types/ContentType.hpp"
+@@ -232,10 +233,41 @@ WP<Render::GL::CHyprOpenGLImpl> IHyprRenderer::glBackend() {
+ }
+ 
+ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
++    const auto PWINDOWWORKSPACE = pWindow->m_workspace;
++
++    // A forced workspace of the strip can be drawn on a monitor that does
++    // not own it: the drag moves the render offset, so the content can
++    // cross the monitor border. This check comes before visibleOnMonitor,
++    // which uses the window position without the render offset.
++    //
++    // The owner monitor always falls through to the upstream path, so a
++    // fullscreen window is never rejected on its own monitor. A foreign
++    // monitor rejects fullscreen content of the forced workspace.
++    if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->m_forceRendering && PWINDOWWORKSPACE->m_renderOffset && PWINDOWWORKSPACE->m_alpha) {
++        CBox windowBox = pWindow->getFullWindowBoundingBox();
++        windowBox.translate(pWindow->presentation().floatingOffset());
++
++        const auto OVERRIDE = Strip::windowOverrideFor({
++            .forced     = true,
++            .owner      = PWINDOWWORKSPACE->m_monitor == pMonitor,
++            .fullscreen = Fullscreen::controller()->isFullscreen(pWindow) || Fullscreen::controller()->hasFullscreen(PWINDOWWORKSPACE),
++            .alpha      = PWINDOWWORKSPACE->m_alpha->value(),
++            .offset     = PWINDOWWORKSPACE->m_renderOffset->value(),
++            .windowBox  = windowBox,
++            .monitorBox = {pMonitor->m_position, pMonitor->m_size},
++        });
++
++        if (OVERRIDE == Strip::eWindowOverride::REJECT)
++            return false;
++
++        if (OVERRIDE == Strip::eWindowOverride::RENDER)
++            return true;
++    }
++
+     if (!pWindow->presentation().visibleOnMonitor(pMonitor))
+         return false;
+ 
+-    if (!pWindow->m_workspace)
++    if (!PWINDOWWORKSPACE)
+         return false;
+ 
+     if (pWindow->m_state & WINDOW_STATE_PINNED)
+@@ -246,7 +278,6 @@ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
+         pWindow->presentation().alphaValue(WINDOW_ALPHA_MOVE_TO_WORKSPACE) > 0.F && pWindow->m_workspace && !pWindow->m_workspace->visible())
+         return true;
+ 
+-    const auto PWINDOWWORKSPACE = pWindow->m_workspace;
+     if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->m_monitor == pMonitor) {
+         if (PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated() || PWINDOWWORKSPACE->m_alpha->isBeingAnimated() || PWINDOWWORKSPACE->m_forceRendering)
+             return true;
+diff --git a/src/render/strip/Strip.cpp b/src/render/strip/Strip.cpp
+new file mode 100644
+index 0000000..8775e62
+--- /dev/null
++++ b/src/render/strip/Strip.cpp
+@@ -0,0 +1,481 @@
++#include "Strip.hpp"
++
++#include "../../event/EventBus.hpp"
++#include "../../layout/space/Space.hpp"
++#include "../../state/MonitorState.hpp"
++#include "../../workspace/HLWorkspace.hpp"
++#include "../Renderer.hpp"
++
++#include <algorithm>
++
++using namespace Hyprutils::Math;
++
++Render::Strip::CManager& Render::Strip::CManager::manager() {
++    static CManager instance;
++    return instance;
++}
++
++uint64_t Render::Strip::CManager::nextGeneration() {
++    // Generation zero means "no transaction", so never return it.
++    if (++m_generation == 0)
++        ++m_generation;
++    return m_generation;
++}
++
++uint64_t Render::Strip::CManager::begin() {
++    ensureListeners();
++
++    const bool INTERRUPTING = m_phase != ePhase::IDLE;
++
++    for (auto& participant : m_participants) {
++        if (const auto workspace = participant.workspace.lock()) {
++            workspace->m_renderOffset->setCallbackOnEnd(nullptr);
++            workspace->m_alpha->setCallbackOnEnd(nullptr);
++        }
++
++        participant.settling      = false;
++        participant.committed     = false;
++        participant.completed     = false;
++        // A participant of an interrupted settle keeps its displayed state
++        // until the new gesture acquires it. If the new gesture never does,
++        // the completion path restores it.
++        participant.carried       = INTERRUPTING;
++        participant.offsetPending = false;
++        participant.alphaPending  = false;
++    }
++
++    if (m_phase == ePhase::IDLE)
++        m_participants.clear();
++
++    m_phase = ePhase::TRACKING;
++    return nextGeneration();
++}
++
++Render::Strip::CManager::SParticipant* Render::Strip::CManager::find(PHLWORKSPACE workspace) {
++    if (!workspace)
++        return nullptr;
++
++    for (auto& participant : m_participants) {
++        if (participant.workspace.lock() == workspace)
++            return &participant;
++    }
++
++    return nullptr;
++}
++
++const Render::Strip::CManager::SParticipant* Render::Strip::CManager::find(PHLWORKSPACE workspace) const {
++    if (!workspace)
++        return nullptr;
++
++    for (const auto& participant : m_participants) {
++        if (participant.workspace.lock() == workspace)
++            return &participant;
++    }
++
++    return nullptr;
++}
++
++size_t Render::Strip::CManager::indexOf(PHLWORKSPACE workspace) const {
++    if (!workspace)
++        return m_participants.size();
++
++    for (size_t i = 0; i < m_participants.size(); ++i) {
++        if (m_participants[i].workspace.lock() == workspace)
++            return i;
++    }
++
++    return m_participants.size();
++}
++
++bool Render::Strip::CManager::acquire(uint64_t generation, PHLWORKSPACE workspace) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return false;
++
++    if (!workspace || !workspace->m_renderOffset || !workspace->m_alpha)
++        return false;
++
++    if (auto* existing = find(workspace)) {
++        existing->carried = false;
++        return true;
++    }
++
++    const size_t index = m_participants.size();
++
++    SParticipant participant;
++    participant.workspace      = workspace;
++    participant.originalOffset = workspace->m_renderOffset->value();
++    participant.originalAlpha  = workspace->m_alpha->value();
++    participant.originalForce  = workspace->m_forceRendering;
++    participant.destroyListener = workspace->m_events.destroy.listen([this, generation, index] { onWorkspaceDestroyed(generation, index); });
++
++    m_participants.emplace_back(std::move(participant));
++    return true;
++}
++
++bool Render::Strip::CManager::preview(uint64_t generation, PHLWORKSPACE workspace, const Vector2D& offset) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return false;
++
++    auto* participant = find(workspace);
++    if (!participant || !workspace->m_renderOffset || !workspace->m_alpha)
++        return false;
++
++    participant->carried = false;
++
++    workspace->m_renderOffset->setCallbackOnEnd(nullptr);
++    workspace->m_renderOffset->setValueAndWarp(offset);
++    workspace->m_forceRendering = true;
++
++    if (workspace->m_alpha->value() != 1.F)
++        workspace->m_alpha->setValueAndWarp(1.F);
++
++    refresh(workspace);
++    return true;
++}
++
++bool Render::Strip::CManager::prepareLayout(uint64_t generation, PHLWORKSPACE workspace, PHLMONITOR monitor) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return false;
++
++    if (!find(workspace) || !monitor)
++        return false;
++
++    const auto SPACE = workspace->space();
++    if (!SPACE)
++        return false;
++
++    SPACE->prepareForMonitor(monitor);
++    refresh(workspace);
++    return true;
++}
++
++bool Render::Strip::CManager::settle(uint64_t generation, PHLWORKSPACE workspace, const Vector2D& goal, bool committed) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return false;
++
++    const size_t index = indexOf(workspace);
++    if (index >= m_participants.size() || !workspace->m_renderOffset || !workspace->m_alpha)
++        return false;
++
++    auto& participant = m_participants[index];
++    if (participant.completed)
++        return true;
++
++    participant.settling  = true;
++    participant.committed = committed;
++    participant.carried   = false;
++
++    if (committed)
++        m_phase = ePhase::SETTLING_COMMIT;
++    else if (m_phase != ePhase::SETTLING_COMMIT)
++        m_phase = ePhase::SETTLING_CANCEL;
++
++    if (!committed) {
++        // A cancelled participant returns to its recorded resting offset.
++        // The goal can be the parked edge of a neighbour, so the goal is
++        // animated first; the recorded offset is restored at completion.
++        if (workspace->m_renderOffset->value() != goal && (!workspace->m_renderOffset->isBeingAnimated() || workspace->m_renderOffset->goal() != goal))
++            *workspace->m_renderOffset = goal;
++
++        if (workspace->m_alpha->value() != participant.originalAlpha &&
++            (!workspace->m_alpha->isBeingAnimated() || workspace->m_alpha->goal() != participant.originalAlpha))
++            *workspace->m_alpha = participant.originalAlpha;
++    } else if (workspace->m_renderOffset->value() != Vector2D(0, 0) && !workspace->m_renderOffset->isBeingAnimated()) {
++        // The switch animation is normally already running. If it is not,
++        // give the workspace a defined resting goal.
++        *workspace->m_renderOffset = Vector2D(0, 0);
++    }
++
++    participant.offsetPending = false;
++    participant.alphaPending  = false;
++
++    if (workspace->m_renderOffset->isBeingAnimated())
++        armOffsetCallback(index);
++
++    if (workspace->m_alpha->isBeingAnimated())
++        armAlphaCallback(index);
++
++    if (!participant.offsetPending && !participant.alphaPending) {
++        completeParticipant(index);
++        if (allSettled())
++            finishInIdle();
++    }
++
++    return true;
++}
++
++bool Render::Strip::CManager::finish(uint64_t generation) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return false;
++
++    for (auto& participant : m_participants) {
++        if (const auto workspace = participant.workspace.lock()) {
++            workspace->m_renderOffset->setCallbackOnEnd(nullptr);
++            workspace->m_alpha->setCallbackOnEnd(nullptr);
++        }
++    }
++
++    for (auto& participant : m_participants) {
++        restoreParticipant(participant);
++    }
++
++    m_participants.clear();
++    m_phase = ePhase::IDLE;
++    nextGeneration();
++    clearListeners();
++    damageAll();
++    return true;
++}
++
++bool Render::Strip::CManager::abort() {
++    if (m_phase == ePhase::IDLE) {
++        clearListeners();
++        return false;
++    }
++
++    return finish(m_generation);
++}
++
++std::optional<uint64_t> Render::Strip::CManager::generation() const {
++    if (m_phase == ePhase::IDLE)
++        return std::nullopt;
++
++    return m_generation;
++}
++
++Render::Strip::ePhase Render::Strip::CManager::phase() const {
++    return m_phase;
++}
++
++bool Render::Strip::CManager::owns(PHLWORKSPACE workspace) const {
++    return m_phase != ePhase::IDLE && find(workspace);
++}
++
++size_t Render::Strip::CManager::participantCount() const {
++    return m_participants.size();
++}
++
++void Render::Strip::CManager::ensureListeners() {
++    if (m_listening)
++        return;
++
++    m_layoutListener = Event::bus()->m_events.monitor.layoutChanged.listen([this] { abort(); });
++    m_reloadListener = Event::bus()->m_events.config.preReload.listen([this] { abort(); });
++    m_listening      = true;
++}
++
++void Render::Strip::CManager::clearListeners() {
++    m_layoutListener.reset();
++    m_reloadListener.reset();
++    m_listening = false;
++}
++
++void Render::Strip::CManager::clearSettleCallbacks() {
++    for (auto& participant : m_participants) {
++        if (const auto workspace = participant.workspace.lock()) {
++            workspace->m_renderOffset->setCallbackOnEnd(nullptr);
++            workspace->m_alpha->setCallbackOnEnd(nullptr);
++        }
++    }
++}
++
++void Render::Strip::CManager::onOffsetEnded(uint64_t generation, size_t index) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return;
++
++    if (index >= m_participants.size())
++        return;
++
++    auto& participant = m_participants[index];
++    const auto workspace = participant.workspace.lock();
++    if (!workspace) {
++        participant.offsetPending = false;
++        completeParticipant(index);
++        if (allSettled())
++            finishInIdle();
++        return;
++    }
++
++    // The compositor may have started another switch animation on the same
++    // variable. Keep watching until the variable really rests.
++    if (workspace->m_renderOffset->isBeingAnimated()) {
++        armOffsetCallback(index);
++        return;
++    }
++
++    participant.offsetPending = false;
++    if (!participant.alphaPending)
++        completeParticipant(index);
++
++    if (allSettled())
++        finishInIdle();
++}
++
++void Render::Strip::CManager::onAlphaEnded(uint64_t generation, size_t index) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return;
++
++    if (index >= m_participants.size())
++        return;
++
++    auto& participant = m_participants[index];
++    const auto workspace = participant.workspace.lock();
++    if (!workspace) {
++        participant.alphaPending = false;
++        completeParticipant(index);
++        if (allSettled())
++            finishInIdle();
++        return;
++    }
++
++    if (workspace->m_alpha->isBeingAnimated()) {
++        armAlphaCallback(index);
++        return;
++    }
++
++    participant.alphaPending = false;
++    if (!participant.offsetPending)
++        completeParticipant(index);
++
++    if (allSettled())
++        finishInIdle();
++}
++
++void Render::Strip::CManager::onWorkspaceDestroyed(uint64_t generation, size_t index) {
++    if (generation != m_generation || m_phase == ePhase::IDLE)
++        return;
++
++    if (index >= m_participants.size())
++        return;
++
++    auto& participant = m_participants[index];
++    participant.completed     = true;
++    participant.settling      = true;
++    participant.carried       = false;
++    participant.offsetPending = false;
++    participant.alphaPending  = false;
++
++    if (allSettled())
++        finishInIdle();
++}
++
++void Render::Strip::CManager::armOffsetCallback(size_t index) {
++    auto& participant = m_participants[index];
++    const auto workspace = participant.workspace.lock();
++    if (!workspace || !workspace->m_renderOffset->isBeingAnimated()) {
++        participant.offsetPending = false;
++        return;
++    }
++
++    participant.offsetPending = true;
++    workspace->m_renderOffset->setCallbackOnEnd([this, generation = m_generation, index](auto) { onOffsetEnded(generation, index); });
++}
++
++void Render::Strip::CManager::armAlphaCallback(size_t index) {
++    auto& participant = m_participants[index];
++    const auto workspace = participant.workspace.lock();
++    if (!workspace || !workspace->m_alpha->isBeingAnimated()) {
++        participant.alphaPending = false;
++        return;
++    }
++
++    participant.alphaPending = true;
++    workspace->m_alpha->setCallbackOnEnd([this, generation = m_generation, index](auto) { onAlphaEnded(generation, index); });
++}
++
++void Render::Strip::CManager::completeParticipant(size_t index) {
++    auto& participant = m_participants[index];
++    const auto workspace = participant.workspace.lock();
++    if (!workspace) {
++        participant.completed = true;
++        return;
++    }
++
++    workspace->m_renderOffset->setCallbackOnEnd(nullptr);
++    workspace->m_alpha->setCallbackOnEnd(nullptr);
++
++    if (participant.committed) {
++        // The switch owns the resting alpha of the new active workspace.
++        // Only the offset is normalized, so a settled workspace never keeps
++        // a hidden screen offset.
++        workspace->m_renderOffset->setValueAndWarp(Vector2D(0, 0));
++    } else {
++        workspace->m_renderOffset->setValueAndWarp(participant.originalOffset);
++        workspace->m_alpha->setValueAndWarp(participant.originalAlpha);
++    }
++
++    workspace->m_forceRendering = participant.originalForce;
++
++    if (const auto SPACE = workspace->space())
++        SPACE->recheckWorkArea();
++
++    refresh(workspace);
++    participant.completed = true;
++}
++
++bool Render::Strip::CManager::allSettled() const {
++    bool anyOwned = false;
++
++    for (const auto& participant : m_participants) {
++        if (participant.carried) {
++            // A participant of an interrupted settle that the new gesture did
++            // not acquire does not block completion. finishInIdle restores it.
++            continue;
++        }
++
++        anyOwned = true;
++        if (!participant.settling || !participant.completed)
++            return false;
++    }
++
++    return anyOwned;
++}
++
++void Render::Strip::CManager::finishInIdle() {
++    // A carried participant still holds the displayed state of the
++    // interrupted settle and no gesture owns it now. Restore it before the
++    // generation dies.
++    for (auto& participant : m_participants) {
++        if (!participant.completed)
++            restoreParticipant(participant);
++    }
++
++    m_participants.clear();
++    m_phase = ePhase::IDLE;
++    nextGeneration();
++    clearListeners();
++    damageAll();
++}
++
++void Render::Strip::CManager::restoreParticipant(SParticipant& participant) {
++    const auto workspace = participant.workspace.lock();
++    if (!workspace)
++        return;
++
++    workspace->m_renderOffset->setValueAndWarp(participant.originalOffset);
++    workspace->m_alpha->setValueAndWarp(participant.originalAlpha);
++    workspace->m_forceRendering = participant.originalForce;
++
++    if (const auto SPACE = workspace->space())
++        SPACE->recheckWorkArea();
++
++    refresh(workspace);
++}
++
++void Render::Strip::CManager::refresh(PHLWORKSPACE workspace) {
++    if (!workspace)
++        return;
++
++    workspace->updateWindowDecos();
++    damageAll();
++}
++
++void Render::Strip::CManager::damageAll() {
++    if (!g_pHyprRenderer)
++        return;
++
++    for (const auto& monitor : State::monitorState()->monitors()) {
++        if (monitor)
++            g_pHyprRenderer->damageMonitor(monitor);
++    }
++}
+diff --git a/src/render/strip/Strip.hpp b/src/render/strip/Strip.hpp
+new file mode 100644
+index 0000000..3c7e472
+--- /dev/null
++++ b/src/render/strip/Strip.hpp
+@@ -0,0 +1,131 @@
++#pragma once
++
++#include "StripPolicy.hpp"
++
++#include "../../desktop/DesktopTypes.hpp"
++#include "../../helpers/signal/Signal.hpp"
++
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++// Gesture transaction for the custom workspace strip.
++//
++// The manager owns every temporary value that the strip writes into
++// compositor state: render offset, alpha, forced rendering and prepared
++// layouts. Lua owns the policy: when a transaction starts, which
++// workspaces participate, the finger geometry and the commit decision.
++//
++// Every mutating call carries the generation returned by begin(). A stale
++// generation is a normal cancellation case and returns false. Malformed
++// input is rejected by the Lua binding before it reaches this manager.
++//
++// No completion path uses a timer. Settle completion is driven by the end
++// callbacks of the render offset and alpha animations. A workspace that
++// disappears is a completion of that participant. A monitor layout change
++// or a config reload aborts the transaction and restores the live
++// participants immediately.
++
++namespace Render::Strip {
++    enum class ePhase : uint8_t {
++        IDLE,
++        TRACKING,
++        SETTLING_COMMIT,
++        SETTLING_CANCEL,
++    };
++
++    class CManager {
++      public:
++        static CManager& manager();
++
++        CManager(const CManager&)            = delete;
++        CManager& operator=(const CManager&) = delete;
++
++        // Starts a transaction or supersedes the running one. The new
++        // generation keeps the displayed state and the recorded originals
++        // of participants that the previous generation acquired.
++        uint64_t begin();
++
++        // Records the resting values of a workspace the first time it
++        // participates in the transaction.
++        bool acquire(uint64_t generation, PHLWORKSPACE workspace);
++
++        // Finger-tracked preview. Sets the render offset as a warp, makes
++        // the workspace visible and forces it to render.
++        bool preview(uint64_t generation, PHLWORKSPACE workspace, const Vector2D& offset);
++
++        // Prepares the layout of a workspace for a destination monitor.
++        // Repeated preparation for the same monitor is idempotent.
++        bool prepareLayout(uint64_t generation, PHLWORKSPACE workspace, PHLMONITOR monitor);
++
++        // Starts or observes the settling animation of one participant.
++        // committed=true lets the compositor switch animation own the
++        // offset and only watches for its end. committed=false animates the
++        // participant to the given goal and returns alpha to its recorded
++        // value.
++        bool settle(uint64_t generation, PHLWORKSPACE workspace, const Vector2D& goal, bool committed);
++
++        // Restores every live participant immediately, removes callbacks and
++        // ends the transaction. The generation becomes invalid.
++        bool finish(uint64_t generation);
++
++        // Same restore path for a native event (monitor layout change,
++        // config unload). Safe to call when no transaction exists.
++        bool abort();
++
++        std::optional<uint64_t> generation() const;
++        ePhase                  phase() const;
++        bool                    owns(PHLWORKSPACE workspace) const;
++        size_t                  participantCount() const;
++
++      private:
++        CManager() = default;
++
++        struct SParticipant {
++            PHLWORKSPACEREF          workspace;
++            Vector2D                 originalOffset;
++            float                    originalAlpha = 1.F;
++            bool                     originalForce = false;
++            bool                     settling      = false;
++            bool                     committed     = false;
++            bool                     completed     = false;
++            bool                     carried       = false; // participant of an interrupted settle, not yet owned by this generation
++            bool                     offsetPending = false;
++            bool                     alphaPending  = false;
++            CHyprSignalListener      destroyListener;
++        };
++
++        uint64_t                 nextGeneration();
++        SParticipant*            find(PHLWORKSPACE workspace);
++        const SParticipant*      find(PHLWORKSPACE workspace) const;
++        size_t                   indexOf(PHLWORKSPACE workspace) const;
++
++        void                     ensureListeners();
++        void                     clearListeners();
++        void                     clearSettleCallbacks();
++
++        void                     onOffsetEnded(uint64_t generation, size_t index);
++        void                     onAlphaEnded(uint64_t generation, size_t index);
++        void                     onWorkspaceDestroyed(uint64_t generation, size_t index);
++        void                     armOffsetCallback(size_t index);
++        void                     armAlphaCallback(size_t index);
++        void                     completeParticipant(size_t index);
++        bool                     allSettled() const;
++        void                     finishInIdle();
++
++        void                     restoreParticipant(SParticipant& participant);
++        void                     refresh(PHLWORKSPACE workspace);
++        void                     damageAll();
++
++        uint64_t                 m_generation = 0;
++        ePhase                   m_phase      = ePhase::IDLE;
++        std::vector<SParticipant> m_participants;
++        bool                     m_listening = false;
++        CHyprSignalListener      m_layoutListener;
++        CHyprSignalListener      m_reloadListener;
++    };
++
++    inline CManager& manager() {
++        return CManager::manager();
++    }
++}
+diff --git a/src/render/strip/StripPolicy.cpp b/src/render/strip/StripPolicy.cpp
+new file mode 100644
+index 0000000..e6e3613
+--- /dev/null
++++ b/src/render/strip/StripPolicy.cpp
+@@ -0,0 +1,35 @@
++#include "StripPolicy.hpp"
++
++using namespace Hyprutils::Math;
++
++Render::Strip::eWindowOverride Render::Strip::windowOverrideFor(const SForcedWindowQuery& query) {
++    if (!query.forced || (query.offset.x == 0 && query.offset.y == 0))
++        return eWindowOverride::NONE;
++
++    // The owner monitor uses the upstream path. It must never be rejected by
++    // the strip override, including when the owner shows a fullscreen window.
++    if (query.owner)
++        return eWindowOverride::NONE;
++
++    // Fullscreen content stays on its owner and does not cross outputs.
++    // Alpha-zero content is invisible on every output.
++    if (query.fullscreen || query.alpha <= 0.F)
++        return eWindowOverride::REJECT;
++
++    CBox box = query.windowBox;
++    box.translate(query.offset);
++
++    return box.intersection(query.monitorBox).empty() ? eWindowOverride::NONE : eWindowOverride::RENDER;
++}
++
++bool Render::Strip::offsetGoalDue(bool animating, const Vector2D& goal) {
++    return !animating || goal != Vector2D(0, 0);
++}
++
++bool Render::Strip::continuesFromOffset(bool transactionOwns, const Vector2D& current) {
++    return transactionOwns && current != Vector2D(0, 0);
++}
++
++CBox Render::Strip::workAreaKeepingOrigin(const CBox& current, const CBox& destination) {
++    return CBox{current.pos(), destination.size()};
++}
+diff --git a/src/render/strip/StripPolicy.hpp b/src/render/strip/StripPolicy.hpp
+new file mode 100644
+index 0000000..a1ac479
+--- /dev/null
++++ b/src/render/strip/StripPolicy.hpp
+@@ -0,0 +1,44 @@
++#pragma once
++
++#include "../../helpers/math/Math.hpp"
++
++#include <cstdint>
++
++// Pure decisions for the custom workspace strip. The renderer, the layout
++// preparation and the animation controller call these functions. The unit
++// tests use the same functions, so the tested decision is the production
++// decision.
++
++namespace Render::Strip {
++    enum class eWindowOverride : uint8_t {
++        NONE,   // fall through to the upstream selection
++        RENDER, // select on this monitor
++        REJECT, // reject on this monitor
++    };
++
++    struct SForcedWindowQuery {
++        bool     forced     = false;
++        bool     owner      = false;
++        bool     fullscreen = false;
++        float    alpha      = 1.F;
++        Vector2D offset;
++        CBox     windowBox;
++        CBox     monitorBox;
++    };
++
++    eWindowOverride windowOverrideFor(const SForcedWindowQuery& query);
++
++    // True when the offset animation needs a new goal: the variable rests,
++    // or it is animating to a different goal. False when it is already
++    // animating to zero, so a duplicated trigger does not restart it.
++    bool offsetGoalDue(bool animating, const Vector2D& goal);
++
++    // True when a workspace switch must continue from the displayed offset
++    // instead of warping to an edge first. A transaction marker is required:
++    // a leftover forced-render flag alone must not change a stock switch.
++    bool continuesFromOffset(bool transactionOwns, const Vector2D& current);
++
++    // Keeps the current origin, takes the destination size. Used separately
++    // for the tiled and the floating work area.
++    CBox workAreaKeepingOrigin(const CBox& current, const CBox& destination);
++}
+diff --git a/tests/render/StripPolicy.cpp b/tests/render/StripPolicy.cpp
+new file mode 100644
+index 0000000..e2b5a69
+--- /dev/null
++++ b/tests/render/StripPolicy.cpp
+@@ -0,0 +1,98 @@
++#include <render/strip/StripPolicy.hpp>
++
++#include <gtest/gtest.h>
++
++using namespace Render::Strip;
++using Hyprutils::Math::CBox;
++using Hyprutils::Math::Vector2D;
++
++namespace {
++    SForcedWindowQuery query(bool forced, bool owner, bool fullscreen, float alpha, Vector2D offset, CBox windowBox, CBox monitorBox) {
++        return SForcedWindowQuery{
++            .forced     = forced,
++            .owner      = owner,
++            .fullscreen = fullscreen,
++            .alpha      = alpha,
++            .offset     = offset,
++            .windowBox  = windowBox,
++            .monitorBox = monitorBox,
++        };
++    }
++}
++
++TEST(StripPolicy, IdleWindowUsesUpstreamSelection) {
++    const auto q = query(false, false, false, 1.F, {100, 0}, {0, 0, 200, 200}, {0, 0, 1920, 1080});
++    EXPECT_EQ(windowOverrideFor(q), eWindowOverride::NONE);
++}
++
++TEST(StripPolicy, ZeroOffsetUsesUpstreamSelection) {
++    const auto q = query(true, false, false, 1.F, {0, 0}, {0, 0, 200, 200}, {0, 0, 1920, 1080});
++    EXPECT_EQ(windowOverrideFor(q), eWindowOverride::NONE);
++}
++
++// Regression for C01: the owner monitor must never reject a fullscreen
++// window. The historical branch rejected it before the upstream visibility
++// test ran, so the owner went black.
++TEST(StripPolicy, OwnerFullscreenIsNotRejected) {
++    const auto q = query(true, true, true, 1.F, {-300, 0}, {0, 0, 1920, 1080}, {0, 0, 1920, 1080});
++    EXPECT_EQ(windowOverrideFor(q), eWindowOverride::NONE);
++}
++
++TEST(StripPolicy, FullscreenForeignMonitorIsRejected) {
++    const auto q = query(true, false, true, 1.F, {-300, 0}, {0, 0, 1920, 1080}, {1920, 0, 1920, 1080});
++    EXPECT_EQ(windowOverrideFor(q), eWindowOverride::REJECT);
++}
++
++TEST(StripPolicy, InvisibleForeignContentIsRejected) {
++    for (const float alpha : {0.F, -0.25F}) {
++        const auto q = query(true, false, false, alpha, {-300, 0}, {0, 0, 200, 200}, {1920, 0, 1920, 1080});
++        EXPECT_EQ(windowOverrideFor(q), eWindowOverride::REJECT);
++    }
++}
++
++TEST(StripPolicy, OffsetCrossingTheSeamRendersOnTheForeignMonitor) {
++    // Owner sits at x = 1920. A -300 offset moves its content to 1620..2120,
++    // which overlaps the left monitor at 0..1920.
++    const auto q = query(true, false, false, 1.F, {-300, 0}, {1920, 0, 200, 200}, {0, 0, 1920, 1080});
++    EXPECT_EQ(windowOverrideFor(q), eWindowOverride::RENDER);
++}
++
++TEST(StripPolicy, OffsetThatDoesNotCrossUsesUpstreamSelection) {
++    const auto q = query(true, false, false, 1.F, {-300, 0}, {0, 0, 200, 200}, {0, 0, 1920, 1080});
++    EXPECT_EQ(windowOverrideFor(q), eWindowOverride::NONE);
++}
++
++TEST(StripPolicy, VerticalOffsetCrossesHorizontalOutputs) {
++    const auto q = query(true, false, false, 1.F, {0, 400}, {0, 0, 200, 200}, {0, 0, 1920, 1080});
++    EXPECT_EQ(windowOverrideFor(q), eWindowOverride::RENDER);
++}
++
++// Regression for C03: a fade workspace that the drag displaced must get a
++// zero goal. The historical branch skipped the reset and left the content
++// displaced with no animation.
++TEST(StripPolicy, OffsetGoalIsDueForAnUndefinedRestingOffset) {
++    EXPECT_TRUE(offsetGoalDue(false, Vector2D{-300, 0}));
++    EXPECT_TRUE(offsetGoalDue(true, Vector2D{-300, 0}));
++    EXPECT_FALSE(offsetGoalDue(true, Vector2D{0, 0}));
++}
++
++// Regression for R03: only a transaction may continue from a displayed
++// offset. A leftover forced-render flag must not change a stock switch.
++TEST(StripPolicy, SwitchContinuationRequiresTheTransaction) {
++    EXPECT_TRUE(continuesFromOffset(true, Vector2D{-300, 0}));
++    EXPECT_FALSE(continuesFromOffset(false, Vector2D{-300, 0}));
++    EXPECT_FALSE(continuesFromOffset(true, Vector2D{0, 0}));
++}
++
++// Regression for C04: the destination size is used, but the current origin
++// stays. Tiled and floating areas call this separately.
++TEST(StripPolicy, WorkAreaKeepsItsOwnOrigin) {
++    EXPECT_EQ(workAreaKeepingOrigin(CBox{Vector2D{8, 44}, Vector2D{1904, 992}}, CBox{Vector2D{0, 0}, Vector2D{1920, 1080}}), CBox(Vector2D{8, 44}, Vector2D{1920, 1080}));
++    EXPECT_EQ(workAreaKeepingOrigin(CBox{Vector2D{2, 38}, Vector2D{1916, 1004}}, CBox{Vector2D{0, 0}, Vector2D{1920, 1080}}), CBox(Vector2D{2, 38}, Vector2D{1920, 1080}));
++
++    const auto tiled    = workAreaKeepingOrigin(CBox{Vector2D{8, 44}, Vector2D{1904, 992}}, CBox{Vector2D{1920, 0}, Vector2D{2560, 1440}});
++    const auto floating = workAreaKeepingOrigin(CBox{Vector2D{2, 38}, Vector2D{1916, 1004}}, CBox{Vector2D{1920, 0}, Vector2D{2560, 1440}});
++    EXPECT_EQ(tiled, CBox(Vector2D{8, 44}, Vector2D{2560, 1440}));
++    EXPECT_EQ(floating, CBox(Vector2D{2, 38}, Vector2D{2560, 1440}));
++    EXPECT_NE(tiled.pos(), floating.pos());
++}
+diff --git a/tests/render/StripSceneTraversal.cpp b/tests/render/StripSceneTraversal.cpp
+new file mode 100644
+index 0000000..4359535
+--- /dev/null
++++ b/tests/render/StripSceneTraversal.cpp
+@@ -0,0 +1,143 @@
++#include <gtest/gtest.h>
++
++#include <filesystem>
++#include <fstream>
++#include <optional>
++#include <sstream>
++#include <string>
++
++// Wiring guards for the strip integration points. The behavioral decisions
++// are tested in StripPolicy and StripTransaction. These checks pin the
++// production call sites that connect those decisions to the renderer, the
++// layout and the animation controller, so a later edit cannot quietly drop
++// the repaired path.
++
++namespace {
++    // The build maps __FILE__ to a path relative to the source directory, so
++    // the test cannot use it to find the tree. Walk up from the working
++    // directory instead. This covers an in-source build and a build directory
++    // below a repair workspace that holds the checkout in a subdirectory.
++    std::optional<std::filesystem::path> findSourceRoot() {
++        std::error_code ec;
++        auto            directory = std::filesystem::current_path(ec);
++        if (ec)
++            return std::nullopt;
++
++        for (int depth = 0; depth < 8; ++depth) {
++            for (const auto& candidate : {directory, directory / "candidate" / "hyprland-source", directory / "hyprland-source"}) {
++                if (std::filesystem::exists(candidate / "src" / "render" / "Renderer.cpp", ec))
++                    return candidate;
++            }
++
++            if (!directory.has_parent_path() || directory.parent_path() == directory)
++                break;
++
++            directory = directory.parent_path();
++        }
++
++        return std::nullopt;
++    }
++
++    std::string readSource(const std::string& relative) {
++        static const auto ROOT = findSourceRoot();
++        if (!ROOT)
++            return {};
++
++        std::ifstream file(*ROOT / relative);
++        if (!file)
++            return {};
++
++        std::ostringstream contents;
++        contents << file.rdbuf();
++        return contents.str();
++    }
++
++    std::optional<std::string> functionBody(const std::string& source, const std::string& signature) {
++        const auto START = source.find(signature);
++        if (START == std::string::npos)
++            return std::nullopt;
++
++        const auto OPEN = source.find('{', START);
++        if (OPEN == std::string::npos)
++            return std::nullopt;
++
++        size_t depth = 0;
++        for (size_t i = OPEN; i < source.size(); ++i) {
++            if (source[i] == '{')
++                ++depth;
++            else if (source[i] == '}') {
++                --depth;
++                if (depth == 0)
++                    return source.substr(START, i - START + 1);
++            }
++        }
++
++        return std::nullopt;
++    }
++}
++
++// C02: the historical patch added a second workspace traversal inside the
++// monitor pass, once per forced workspace. The selection now sees the render
++// offset, so one pass is enough. The forced-render test is the signature of
++// the removed loop: it must not appear in this function anymore.
++TEST(StripSceneTraversal, MonitorPassHasNoForcedWorkspaceTraversal) {
++    const auto SOURCE = readSource("src/render/Renderer.cpp");
++    ASSERT_FALSE(SOURCE.empty()) << "Cannot read Renderer.cpp from the test";
++
++    const auto BODY = functionBody(SOURCE, "void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& time, eSceneMode mode,");
++    ASSERT_TRUE(BODY.has_value()) << "renderAllClientsForWorkspace not found";
++    EXPECT_EQ(BODY->find("m_forceRendering"), std::string::npos) << "The forced-workspace traversal returned to the monitor pass";
++}
++
++// C01: the offset-aware override must run before the stock visibility test.
++// visibleOnMonitor uses the window position without the render offset, so a
++// strip window already across the seam would be dropped otherwise.
++TEST(StripSceneTraversal, OffsetSelectionRunsBeforeVisibleOnMonitor) {
++    const auto SOURCE = readSource("src/render/Renderer.cpp");
++    ASSERT_FALSE(SOURCE.empty());
++
++    const auto BODY = functionBody(SOURCE, "bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor)");
++    ASSERT_TRUE(BODY.has_value());
++
++    const auto OVERRIDE = BODY->find("windowOverrideFor");
++    const auto VISIBLE  = BODY->find("presentation().visibleOnMonitor(");
++    ASSERT_NE(OVERRIDE, std::string::npos) << "The strip override is missing from the selection";
++    ASSERT_NE(VISIBLE, std::string::npos);
++    EXPECT_LT(OVERRIDE, VISIBLE) << "The override must run before the stock visibility test";
++}
++
++// C03: every animation branch must use the shared goal decision. The fade
++// branch specifically must not leave a displaced workspace without a goal.
++TEST(StripSceneTraversal, AnimationBranchesUseTheSharedGoalDecision) {
++    const auto SOURCE = readSource("src/animation/WorkspaceAnimationController.cpp");
++    ASSERT_FALSE(SOURCE.empty());
++
++    const auto BODY = functionBody(SOURCE, "void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type, bool left, bool instant, std::optional<std::string> style)");
++    ASSERT_TRUE(BODY.has_value());
++
++    EXPECT_NE(BODY->find("Render::Strip::continuesFromOffset"), std::string::npos);
++    EXPECT_NE(BODY->find("Render::Strip::offsetGoalDue"), std::string::npos);
++
++    const auto FADE = BODY->find("ANIMSTYLE == \"fade\"");
++    ASSERT_NE(FADE, std::string::npos);
++    const auto NEXT = BODY->find("} else if (vert)", FADE);
++    ASSERT_NE(NEXT, std::string::npos);
++    const auto FADE_BODY = BODY->substr(FADE, NEXT - FADE);
++    EXPECT_NE(FADE_BODY.find("offsetGoalDue"), std::string::npos) << "The fade branch can strand the drag offset again";
++}
++
++// C04: tiled and floating areas must be prepared separately, each with its
++// own origin.
++TEST(StripSceneTraversal, LayoutPreparationKeepsBothOrigins) {
++    const auto SOURCE = readSource("src/layout/space/Space.cpp");
++    ASSERT_FALSE(SOURCE.empty());
++
++    const auto BODY = functionBody(SOURCE, "void CSpace::prepareForMonitor(PHLMONITOR monitor)");
++    ASSERT_TRUE(BODY.has_value());
++
++    const auto FIRST  = BODY->find("workAreaKeepingOrigin(m_workArea");
++    const auto SECOND = BODY->find("workAreaKeepingOrigin(m_floatingWorkArea");
++    ASSERT_NE(FIRST, std::string::npos) << "The tiled origin is not preserved";
++    ASSERT_NE(SECOND, std::string::npos) << "The floating origin is not preserved";
++    EXPECT_LT(FIRST, SECOND);
++}
+diff --git a/tests/render/StripTransaction.cpp b/tests/render/StripTransaction.cpp
+new file mode 100644
+index 0000000..1c38611
+--- /dev/null
++++ b/tests/render/StripTransaction.cpp
+@@ -0,0 +1,369 @@
++#include <animation/AnimationManager.hpp>
++#include <animation/WorkspaceAnimationController.hpp>
++#include <Compositor.hpp>
++#include <config/ConfigValue.hpp>
++#include <config/lua/ConfigManager.hpp>
++#include <config/shared/animation/AnimationTree.hpp>
++#include <config/shared/inotify/ConfigWatcher.hpp>
++#include <desktop/state/WindowState.hpp>
++#include <event/EventBus.hpp>
++#include <ipc/s2/S2.hpp>
++#include <managers/eventLoop/EventLoopManager.hpp>
++#include <output/Monitor.hpp>
++#include <render/strip/Strip.hpp>
++#include <workspace/HLWorkspace.hpp>
++
++#include <gtest/gtest.h>
++
++#include <aquamarine/output/Output.hpp>
++#include <wayland-server-core.h>
++
++using namespace Hyprutils::Math;
++
++namespace {
++    class CStripTestOutput : public Aquamarine::IOutput {
++      public:
++        bool commit() override {
++            ADD_FAILURE() << "Unexpected output commit";
++            return false;
++        }
++        bool test() override {
++            ADD_FAILURE() << "Unexpected output test";
++            return false;
++        }
++        SP<Aquamarine::IBackendImplementation> getBackend() override {
++            return nullptr;
++        }
++        std::vector<SDRMFormat> getRenderFormats() override {
++            return {};
++        }
++        bool pendingPageFlip() override {
++            return false;
++        }
++        bool pendingIdleFrame() override {
++            return false;
++        }
++    };
++
++    // The transaction tests need real animated workspace variables, but no
++    // geometry. init() does both, so this helper creates only the animated
++    // variables and leaves the layout absent.
++    class CStripTestWorkspace : public Workspace::CHLWorkspace {
++      public:
++        explicit CStripTestWorkspace(PHLMONITOR monitor, Workspace::WorkspaceIDContainer id) :
++            CHLWorkspace(Workspace::SWorkspaceNumberedID{id}, monitor, std::to_string(id), std::to_string(id), Workspace::eWorkspaceType::NORMAL) {
++            ;
++        }
++
++        void initPresentable(PHLWORKSPACE self) {
++            Animation::mgr()->createAnimation(Vector2D(0, 0), m_renderOffset, Config::animationTree()->getAnimationPropertyConfig("workspacesIn"), self, AVARDAMAGE_ENTIRE);
++            Animation::mgr()->createAnimation(1.F, m_alpha, Config::animationTree()->getAnimationPropertyConfig("workspacesIn"), self, AVARDAMAGE_ENTIRE);
++        }
++    };
++
++    class CStripTest : public ::testing::Test {
++      protected:
++        void SetUp() override {
++            m_display.reset(wl_display_create());
++            ASSERT_NE(m_display, nullptr);
++
++            m_previousCompositor = std::move(g_pCompositor);
++            m_previousEventLoop  = std::move(g_pEventLoopManager);
++            // Move the window state before the event bus. The lazy accessor
++            // may construct a state, and that constructor subscribes to the
++            // bus.
++            m_previousWindows    = std::move(Desktop::windowState());
++            m_previousEventBus   = std::move(Event::bus());
++            m_previousWatcher    = std::move(Config::watcher());
++            m_previousConfig     = std::move(Config::mgr());
++            m_previousAnimations = std::move(Animation::mgr());
++            m_previousTree       = std::move(Config::animationTree());
++
++            Event::bus()           = makeUnique<Event::CEventBus>();
++            Desktop::windowState() = makeUnique<Desktop::CWindowState>();
++            // Config-only construction never starts a compositor session.
++            g_pCompositor                = makeUnique<CCompositor>(true);
++            g_pCompositor->m_wlDisplay   = m_display.get();
++            g_pCompositor->m_wlEventLoop = wl_display_get_event_loop(m_display.get());
++            // Keep workspace destruction from binding a real IPC socket.
++            g_pCompositor->m_instancePath = std::string(128, 'x');
++            g_pEventLoopManager           = makeUnique<CEventLoopManager>(m_display.get(), g_pCompositor->m_wlEventLoop);
++            Config::watcher()             = makeUnique<Config::CConfigWatcher>();
++            Config::mgr()                 = makeUnique<Config::Lua::CConfigManager>();
++            CConfigValueBase::flushCaches();
++            Animation::mgr()        = makeUnique<Animation::CHyprAnimationManager>();
++            Config::animationTree() = makeUnique<Config::CAnimationTreeController>();
++
++            Render::Strip::manager().abort();
++        }
++
++        void TearDown() override {
++            Render::Strip::manager().abort();
++
++            m_workspaceB.reset();
++            m_workspaceA.reset();
++            m_monitor.reset();
++
++            Animation::mgr()        = std::move(m_previousAnimations);
++            Config::animationTree() = std::move(m_previousTree);
++            Config::mgr()           = std::move(m_previousConfig);
++            Config::watcher()       = std::move(m_previousWatcher);
++            if (Config::mgr())
++                CConfigValueBase::flushCaches();
++            g_pEventLoopManager    = std::move(m_previousEventLoop);
++            g_pCompositor          = std::move(m_previousCompositor);
++            Desktop::windowState() = std::move(m_previousWindows);
++            Event::bus()           = std::move(m_previousEventBus);
++            m_display.reset();
++        }
++
++        PHLMONITOR makeMonitor(const Vector2D& position, const Vector2D& size) {
++            auto output       = makeShared<CStripTestOutput>();
++            output->name      = "strip-test-output";
++            auto monitor      = makeShared<Monitor::CMonitor>(output);
++            monitor->m_self   = monitor;
++            monitor->m_position = position;
++            monitor->m_size = monitor->m_pixelSize = monitor->m_transformedSize = size;
++            return monitor;
++        }
++
++        SP<CStripTestWorkspace> makeWorkspace(PHLMONITOR monitor, Workspace::WorkspaceIDContainer id) {
++            auto workspace = makeShared<CStripTestWorkspace>(monitor, id);
++            workspace->m_self = workspace;
++            workspace->initPresentable(workspace);
++            return workspace;
++        }
++
++        void destroyWorkspace(SP<CStripTestWorkspace>& workspace) {
++            workspace.reset();
++        }
++
++        UP<Event::CEventBus>                 m_previousEventBus;
++        UP<CCompositor>                      m_previousCompositor;
++        UP<CEventLoopManager>                m_previousEventLoop;
++        UP<Desktop::CWindowState>            m_previousWindows;
++        UP<Config::CConfigWatcher>           m_previousWatcher;
++        UP<Config::IConfigManager>           m_previousConfig;
++        UP<Animation::CHyprAnimationManager> m_previousAnimations;
++        UP<Config::CAnimationTreeController> m_previousTree;
++
++        PHLMONITOR              m_monitor;
++        SP<CStripTestWorkspace> m_workspaceA;
++        SP<CStripTestWorkspace> m_workspaceB;
++        std::unique_ptr<wl_display, decltype(&wl_display_destroy)> m_display{nullptr, wl_display_destroy};
++    };
++}
++
++TEST_F(CStripTest, PreviewRecordsAndFinishRestoresTheRestingState) {
++    m_workspaceA = makeWorkspace(nullptr, 1);
++    m_workspaceA->m_renderOffset->setValueAndWarp(Vector2D(-5, 2));
++    m_workspaceA->m_alpha->setValueAndWarp(0.5F);
++    m_workspaceA->m_forceRendering = false;
++
++    auto&      manager    = Render::Strip::manager();
++    const auto GENERATION = manager.begin();
++    ASSERT_TRUE(manager.acquire(GENERATION, m_workspaceA));
++    ASSERT_TRUE(manager.preview(GENERATION, m_workspaceA, Vector2D(37, -11)));
++
++    EXPECT_EQ(m_workspaceA->m_renderOffset->value(), Vector2D(37, -11));
++    EXPECT_FLOAT_EQ(m_workspaceA->m_alpha->value(), 1.F);
++    EXPECT_TRUE(m_workspaceA->m_forceRendering);
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::TRACKING);
++
++    ASSERT_TRUE(manager.finish(GENERATION));
++    EXPECT_EQ(m_workspaceA->m_renderOffset->value(), Vector2D(-5, 2));
++    EXPECT_FLOAT_EQ(m_workspaceA->m_alpha->value(), 0.5F);
++    EXPECT_FALSE(m_workspaceA->m_forceRendering);
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::IDLE);
++}
++
++TEST_F(CStripTest, StaleGenerationCannotMutateTheNewTransaction) {
++    m_workspaceA = makeWorkspace(nullptr, 1);
++    m_workspaceB = makeWorkspace(nullptr, 2);
++
++    auto&      manager = Render::Strip::manager();
++    const auto FIRST   = manager.begin();
++    ASSERT_TRUE(manager.acquire(FIRST, m_workspaceA));
++
++    const auto SECOND = manager.begin();
++    ASSERT_NE(FIRST, SECOND);
++    ASSERT_TRUE(manager.acquire(SECOND, m_workspaceB));
++
++    EXPECT_FALSE(manager.acquire(FIRST, m_workspaceB));
++    EXPECT_FALSE(manager.preview(FIRST, m_workspaceB, Vector2D(20, 0)));
++    EXPECT_FALSE(manager.settle(FIRST, m_workspaceA, Vector2D(0, 0), true));
++    EXPECT_FALSE(manager.finish(FIRST));
++
++    EXPECT_FALSE(manager.owns(m_workspaceB) && manager.phase() == Render::Strip::ePhase::IDLE);
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::TRACKING);
++    EXPECT_FALSE(m_workspaceB->m_forceRendering);
++    EXPECT_EQ(m_workspaceB->m_renderOffset->value(), Vector2D(0, 0));
++}
++
++TEST_F(CStripTest, CancelSettleAnimatesAndRestoresTheRecordedValues) {
++    m_workspaceA = makeWorkspace(nullptr, 1);
++    m_workspaceA->m_renderOffset->setValueAndWarp(Vector2D(4, 0));
++    m_workspaceA->m_alpha->setValueAndWarp(0.25F);
++
++    auto&      manager    = Render::Strip::manager();
++    const auto GENERATION = manager.begin();
++    ASSERT_TRUE(manager.acquire(GENERATION, m_workspaceA));
++    ASSERT_TRUE(manager.preview(GENERATION, m_workspaceA, Vector2D(300, 0)));
++    ASSERT_TRUE(manager.settle(GENERATION, m_workspaceA, Vector2D(0, 0), false));
++
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::SETTLING_CANCEL);
++    EXPECT_EQ(m_workspaceA->m_renderOffset->goal(), Vector2D(0, 0));
++    EXPECT_FLOAT_EQ(m_workspaceA->m_alpha->goal(), 0.25F);
++
++    // Finish both animations deterministically: no timer is involved.
++    m_workspaceA->m_renderOffset->update(true);
++    m_workspaceA->m_alpha->update(true);
++
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::IDLE);
++    EXPECT_EQ(m_workspaceA->m_renderOffset->value(), Vector2D(4, 0));
++    EXPECT_FLOAT_EQ(m_workspaceA->m_alpha->value(), 0.25F);
++    EXPECT_FALSE(m_workspaceA->m_forceRendering);
++}
++
++TEST_F(CStripTest, CommitSettleNormalizesTheOffsetAndKeepsTheSwitchAlpha) {
++    m_workspaceA = makeWorkspace(nullptr, 1);
++
++    auto&      manager    = Render::Strip::manager();
++    const auto GENERATION = manager.begin();
++    ASSERT_TRUE(manager.acquire(GENERATION, m_workspaceA));
++    ASSERT_TRUE(manager.preview(GENERATION, m_workspaceA, Vector2D(-200, 0)));
++    ASSERT_TRUE(manager.settle(GENERATION, m_workspaceA, Vector2D(0, 0), true));
++
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::SETTLING_COMMIT);
++    EXPECT_EQ(m_workspaceA->m_renderOffset->goal(), Vector2D(0, 0));
++
++    m_workspaceA->m_renderOffset->update(true);
++    m_workspaceA->m_alpha->update(true);
++
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::IDLE);
++    EXPECT_EQ(m_workspaceA->m_renderOffset->value(), Vector2D(0, 0));
++    EXPECT_FLOAT_EQ(m_workspaceA->m_alpha->value(), 1.F);
++    EXPECT_FALSE(m_workspaceA->m_forceRendering);
++}
++
++TEST_F(CStripTest, NewGestureDuringSettleCannotBeClearedByTheOldCompletion) {
++    m_workspaceA = makeWorkspace(nullptr, 1);
++
++    auto&       manager = Render::Strip::manager();
++    const auto  FIRST   = manager.begin();
++    ASSERT_TRUE(manager.acquire(FIRST, m_workspaceA));
++    ASSERT_TRUE(manager.preview(FIRST, m_workspaceA, Vector2D(120, 0)));
++    ASSERT_TRUE(manager.settle(FIRST, m_workspaceA, Vector2D(0, 0), true));
++    EXPECT_TRUE(m_workspaceA->m_renderOffset->isBeingAnimated());
++
++    const auto SECOND = manager.begin();
++    ASSERT_NE(SECOND, FIRST);
++    ASSERT_TRUE(manager.acquire(SECOND, m_workspaceA));
++    ASSERT_TRUE(manager.preview(SECOND, m_workspaceA, Vector2D(-60, 0)));
++
++    // The old settle's end callback was cleared. Finishing the variable must
++    // not complete the new generation.
++    m_workspaceA->m_renderOffset->update(true);
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::TRACKING);
++    EXPECT_FALSE(manager.finish(FIRST));
++
++    ASSERT_TRUE(manager.settle(SECOND, m_workspaceA, Vector2D(0, 0), false));
++    m_workspaceA->m_renderOffset->update(true);
++    m_workspaceA->m_alpha->update(true);
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::IDLE);
++}
++
++TEST_F(CStripTest, CarriedParticipantIsRestoredWhenTheNewGestureCompletes) {
++    m_workspaceA = makeWorkspace(nullptr, 1);
++    m_workspaceA->m_renderOffset->setValueAndWarp(Vector2D(9, 0));
++
++    auto&       manager = Render::Strip::manager();
++    const auto  FIRST   = manager.begin();
++    ASSERT_TRUE(manager.acquire(FIRST, m_workspaceA));
++    ASSERT_TRUE(manager.preview(FIRST, m_workspaceA, Vector2D(200, 0)));
++    ASSERT_TRUE(manager.settle(FIRST, m_workspaceA, Vector2D(0, 0), true));
++
++    // The second gesture owns only workspace B. A is carried from the
++    // interrupted settle and must be restored when B settles.
++    m_workspaceB = makeWorkspace(nullptr, 2);
++    const auto SECOND = manager.begin();
++    ASSERT_TRUE(manager.acquire(SECOND, m_workspaceB));
++    ASSERT_TRUE(manager.preview(SECOND, m_workspaceB, Vector2D(-100, 0)));
++    ASSERT_TRUE(manager.settle(SECOND, m_workspaceB, Vector2D(0, 0), true));
++
++    m_workspaceB->m_renderOffset->update(true);
++    m_workspaceB->m_alpha->update(true);
++
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::IDLE);
++    EXPECT_EQ(m_workspaceA->m_renderOffset->value(), Vector2D(9, 0));
++    EXPECT_FALSE(m_workspaceA->m_forceRendering);
++    EXPECT_EQ(m_workspaceB->m_renderOffset->value(), Vector2D(0, 0));
++}
++
++TEST_F(CStripTest, DestroyedParticipantCompletesTheTransaction) {
++    m_workspaceA = makeWorkspace(nullptr, 1);
++
++    auto&      manager    = Render::Strip::manager();
++    const auto GENERATION = manager.begin();
++    ASSERT_TRUE(manager.acquire(GENERATION, m_workspaceA));
++    ASSERT_TRUE(manager.preview(GENERATION, m_workspaceA, Vector2D(100, 0)));
++    ASSERT_TRUE(manager.settle(GENERATION, m_workspaceA, Vector2D(0, 0), true));
++
++    m_workspaceA->m_events.destroy.emit();
++
++    EXPECT_EQ(manager.phase(), Render::Strip::ePhase::IDLE);
++    EXPECT_EQ(manager.participantCount(), 0u);
++}
++
++TEST_F(CStripTest, FadeSwitchContinuesFromTheStripOffset) {
++    m_monitor    = makeMonitor({0, 0}, {1920, 1080});
++    m_workspaceA = makeWorkspace(m_monitor, 1);
++
++    auto&      manager    = Render::Strip::manager();
++    const auto GENERATION = manager.begin();
++    ASSERT_TRUE(manager.acquire(GENERATION, m_workspaceA));
++    ASSERT_TRUE(manager.preview(GENERATION, m_workspaceA, Vector2D(-300, 0)));
++
++    Animation::Workspace::startAnimation(m_workspaceA, Animation::Workspace::ANIMATION_TYPE_IN, true, false, "fade");
++
++    EXPECT_EQ(m_workspaceA->m_renderOffset->goal(), Vector2D(0, 0));
++    EXPECT_TRUE(m_workspaceA->m_renderOffset->isBeingAnimated());
++    EXPECT_FLOAT_EQ(m_workspaceA->m_alpha->goal(), 1.F);
++}
++
++TEST_F(CStripTest, EverySwitchStyleDefinesAnOffsetGoal) {
++    m_monitor = makeMonitor({0, 0}, {1920, 1080});
++
++    for (const auto& style : {"slide", "slidefade", "fade", "slidevert", "slidefadevert"}) {
++        SCOPED_TRACE(style);
++        Render::Strip::manager().abort();
++
++        m_workspaceA = makeWorkspace(m_monitor, 1);
++        auto&      manager    = Render::Strip::manager();
++        const auto GENERATION = manager.begin();
++        ASSERT_TRUE(manager.acquire(GENERATION, m_workspaceA));
++        ASSERT_TRUE(manager.preview(GENERATION, m_workspaceA, Vector2D(-300, 0)));
++
++        Animation::Workspace::startAnimation(m_workspaceA, Animation::Workspace::ANIMATION_TYPE_IN, true, false, style);
++
++        // Incoming workspace: a defined goal brings the displaced content
++        // home. The historical fade branch left the goal at -300.
++        EXPECT_EQ(m_workspaceA->m_renderOffset->goal(), Vector2D(0, 0));
++        EXPECT_NE(m_workspaceA->m_renderOffset->value(), Vector2D(0, 0));
++        EXPECT_TRUE(m_workspaceA->m_renderOffset->isBeingAnimated());
++
++        Render::Strip::manager().abort();
++    }
++}
++
++TEST_F(CStripTest, LeftoverForceFlagDoesNotChangeAStockSwitch) {
++    m_monitor    = makeMonitor({0, 0}, {1920, 1080});
++    m_workspaceA = makeWorkspace(m_monitor, 1);
++    m_workspaceA->m_renderOffset->setValueAndWarp(Vector2D(-300, 0));
++    m_workspaceA->m_forceRendering = true;
++
++    Animation::Workspace::startAnimation(m_workspaceA, Animation::Workspace::ANIMATION_TYPE_IN, true, false, "fade");
++
++    EXPECT_EQ(m_workspaceA->m_renderOffset->value(), Vector2D(0, 0));
++    EXPECT_EQ(m_workspaceA->m_renderOffset->goal(), Vector2D(0, 0));
++}
+-- 
+2.56.1
+
