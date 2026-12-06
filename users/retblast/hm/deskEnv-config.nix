@@ -5,11 +5,6 @@
   ...
 }:
 {
-  # Dual-desktop policy: the GTK/Qt/dconf blocks serve the APPS (Nautilus,
-  # Ptyxis, Papers, ...), which run on both desktops, so they are
-  # unconditional. Only the GNOME Shell pieces (the extensions and their
-  # support packages) gate on the GNOME desktop. The GNOME Shell dconf keys
-  # below are inert under Hyprland and stay for the GNOME side.
   programs.gnome-shell = {
     enable = taihouConfig.services.desktopManager.gnome.enable;
     extensions = [
@@ -30,7 +25,7 @@
         package = pkgs.gnome-shell-extensions;
       }
       # Lock Keys
-      { package = pkgs.gnomeExtensions.lock-keys; }
+      { package = pkgs.gnomeExtensions.lock-keys-2; }
 
       # Wallpaper slideshow
       { package = pkgs.gnomeExtensions.wallpaper-slideshow; }
@@ -85,23 +80,25 @@
   };
 
   home.packages =
-    with pkgs;
-    [
-      # GTK3 theme (GTK4 uses libadwaita). App-facing: the GTK apps run on
-      # both desktops, so this stays unconditional.
-      adw-gtk3
-    ]
-    ++ lib.optionals taihouConfig.services.desktopManager.gnome.enable [
-      # GNOME Shell extension support packages
-      gtop
-      nethogs
-      wirelesstools
-      # auto-accent-color
-      gjs
-    ];
+    if taihouConfig.services.desktopManager.gnome.enable then
+      with pkgs;
+      [
+        # Workaround for gtk.theme.package
+        adw-gtk3
+        # Astra Monitor
+        gtop
+        nethogs
+        wirelesstools
+        # auto-accent-color
+        gjs
+      ]
+    else
+      [ ];
 
+  # TODO: does this break anything in KDE?
+  # Probably not
   gtk = {
-    enable = true;
+    enable = taihouConfig.services.desktopManager.gnome.enable;
     theme = {
       name = "adw-gtk3";
       # package = pkgs.adw-gtk3;
@@ -118,15 +115,15 @@
   };
 
   qt = {
-    enable = true;
+    enable = taihouConfig.services.desktopManager.gnome.enable;
     platformTheme.name = "adwaita";
-    # adwaita-qt: no KDE deps (locked decision 8 in the migration runbook;
-    # breeze pulls KDE Frameworks into the closure).
-    style.name = "adwaita";
+    style.name = "breeze";
   };
 
+  # TODO: does this break anything in KDE?
+  # Probably not
   dconf = {
-    enable = true;
+    enable = taihouConfig.services.desktopManager.gnome.enable;
     settings = {
 
       # "com/github/amezin/ddterm" = {
@@ -213,7 +210,8 @@
       "org/gnome/settings-daemon/plugins/color" = {
       };
       "org/gnome/shell/extensions/lockkeys" = {
-        style = "show-hide";
+        capslock-indicator = "when-active";
+        numlock-indicator = "when-active";
       };
       "org/gnome/TextEditor" = {
         show-line-numbers = true;
@@ -228,6 +226,12 @@
       };
       "org/gnome/desktop/peripherals/mouse" = {
         speed = lib.hm.gvariant.mkDouble "-0.75";
+      };
+      "org/gnome/desktop/input-sources" = {
+        sources = lib.hm.gvariant.mkArray "(ss)" [
+            (lib.hm.gvariant.mkTuple [ "xkb" "us" ])
+            (lib.hm.gvariant.mkTuple [ "xkb" "es" ])
+        ];
       };
       "org/gnome/desktop/sound" = {
         allow-volume-above-100-percent = true;

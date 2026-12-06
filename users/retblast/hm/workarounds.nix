@@ -13,21 +13,17 @@
 	
 	# Workaround: for cursors broken in gnome by default
 	# affects: mpv and games it seems
-	# Kept unconditional after the Hyprland migration: Hyprland itself reads
-	# the XCURSOR env vars, and GTK apps need the gtk cursor config.
-		pointerCursor = {
-			# Explicit: HM deprecated cursor config generation gated on this
-			# option being set (eval warning otherwise).
-			enable = true;
+	# This might be uneeded when gtk 4.18 drops
+		 pointerCursor = lib.mkIf taihouConfig.services.desktopManager.gnome.enable {
 		 	package = pkgs.adwaita-icon-theme;
 		 	name = "Adwaita";
 		 	# Set to 12 because of mpv
 		 	# TODO: does this affect other stuff?
 		 	size = 24;
 			# Makes the GNOME cursor tiny
-		 	gtk.enable = true;
+		 	gtk.enable = false;
 			# I only really need this, I think?
 		 	x11.enable = true;
-		 };
+		 }  ;
 	};
 }
