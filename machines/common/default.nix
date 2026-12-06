@@ -4,6 +4,41 @@
   pkgs,
   ...
 }:
+let
+  # Patched packages, kept alive by the GC roots below
+  patchedFreetype = pkgs.freetype.overrideAttrs (old: {
+    patches = old.patches ++ [
+      ./patches/freetype-ttf-stem-darkening.patch
+      ./patches/freetype-macos-like-darkening-curve.patch
+    ];
+  });
+
+  patchedQt6 = pkgs.kdePackages.qtbase.overrideAttrs (old: {
+    patches = pkgs.kdePackages.qtbase.patches ++ [
+      ./patches/drop-cff-darkening-override.patch
+      ./patches/drop-gamma-corrected-blending.patch
+    ];
+  });
+
+  patchedQt5 = pkgs.libsForQt5.qtbase.overrideAttrs (old: {
+    patches = pkgs.libsForQt5.qtbase.patches ++ [
+      ./patches/drop-cff-darkening-override-qt5.patch
+      ./patches/drop-gamma-corrected-blending-qt5.patch
+    ];
+  });
+
+  # Render a store path as two adjacent shell strings. The path must not
+  # appear verbatim in the system closure: replaceDependencies rewrites every
+  # replaced path it finds, including the bare hash. The split falls inside
+  # the hash, so neither form matches.
+  hiddenPath =
+    p:
+    let
+      s = builtins.unsafeDiscardStringContext (toString p);
+      cut = 11 + 16; # "/nix/store/" plus half of the 32 character hash
+    in
+    ''"${builtins.substring 0 cut s}""${builtins.substring cut (builtins.stringLength s - cut) s}"'';
+in
 {
   imports = [
     ./fonts.nix
@@ -24,12 +59,7 @@
     # Patch freetype to have stem darkening for TTFs
     {
       oldDependency = pkgs.freetype;
-      newDependency = pkgs.freetype.overrideAttrs (old: {
-        patches = old.patches ++ [
-          ./patches/freetype-ttf-stem-darkening.patch
-          ./patches/freetype-macos-like-darkening-curve.patch
-        ];
-      });
+      newDependency = patchedFreetype;
     }
     # Drop QT's forced override of the CFF no-stem-darkening property,
     # so that FREETYPE_PROPERTIES governs darkening uniformly. Also drop
@@ -40,23 +70,26 @@
     # while TTF fonts render the same in both.
     {
       oldDependency = pkgs.kdePackages.qtbase;
-      newDependency = pkgs.kdePackages.qtbase.overrideAttrs (old: {
-        patches = pkgs.kdePackages.qtbase.patches ++ [
-          ./patches/drop-cff-darkening-override.patch
-          ./patches/drop-gamma-corrected-blending.patch
-        ];
-      });
+      newDependency = patchedQt6;
     }
     {
       oldDependency = pkgs.libsForQt5.qtbase;
-      newDependency = pkgs.libsForQt5.qtbase.overrideAttrs (old: {
-        patches = pkgs.libsForQt5.qtbase.patches ++ [
-          ./patches/drop-cff-darkening-override-qt5.patch
-          ./patches/drop-gamma-corrected-blending-qt5.patch
-        ];
-      });
+      newDependency = patchedQt5;
     }
   ];
+
+  # Keep the raw patched builds alive across garbage collection. The rewritten
+  # system only points at the rewritten copies, and the garbage collector would
+  # delete the raw builds, forcing a full Qt recompile on the next evaluation.
+  # The roots live outside the system closure, so replaceDependencies cannot
+  # rewrite them (see hiddenPath above).
+  system.activationScripts.keep-patched-packages.text = ''
+    mkdir -p /nix/var/nix/gcroots
+    ln -sfn ${hiddenPath patchedFreetype} /nix/var/nix/gcroots/keep-patched-freetype
+    ln -sfn ${hiddenPath patchedQt6} /nix/var/nix/gcroots/keep-patched-qt6
+    ln -sfn ${hiddenPath patchedQt5.out} /nix/var/nix/gcroots/keep-patched-qt5
+    ln -sfn ${hiddenPath patchedQt5.bin} /nix/var/nix/gcroots/keep-patched-qt5-bin
+  '';
 
   # In this place goes things that are too general or too small that putting them in their own files is just cluttering
 
