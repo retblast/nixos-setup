@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xelp-research <research@xelp.invalid>
+Date: Mon Dec 7 06:30:00 2026 +0000
+Subject: [PATCH] brw: Fix i915 GPU hang caused by the fragment output
+ lowering pass
+
+The commit "brw: reuse jay's lowering fs output pass" moved fragment
+output lowering into brw_nir(). The store_render_target_intel handler
+in brw_from_nir() emits SHADER_OPCODE_HALT_TARGET before the first
+render target write. The demote handler emits a demote halt after it.
+
+brw_opt_remove_redundant_halts() removes a HALT only when it is
+directly followed by HALT_TARGET, and removes HALT_TARGET only when no
+HALT targets it. The render target write between them blocks the
+removal, so the program keeps both the demote halt and the halt target.
+The halt target expands to a HALT and a SYNC.ALLWR, which leaves two
+HALT instructions that target the same label.
+
+i915 hangs on that sequence. PAYDAY 3 reaches the shooting range with
+these shaders and the GPU stops responding. Alder Lake-P GT2, PCI
+8086:46a6, revision 0c, kernel 7.3.5-zen1.
+
+Measured for source hash 0x0d0c5c6e74b24e20, SIMD8:
+
+  Tree     Instructions  Cycles  Halt sequence
+  Control  33             920     halt, then the EOT send
+  Culprit  36             939     demote halt, halt, sync.allwr, EOT send
+
+Drop the demote halt for demote and demote_if. The kill flag already
+predicates the render target writes, so a demoted quad still writes
+nothing and the discard semantics are unchanged. This restores the
+program shape that the legacy output path produced.
+
+Also restore the end-of-NIR HALT_TARGET for fragment shaders. The
+culprit commit changed the condition from ">=" to ">", which left
+fragment shaders without an end-of-NIR halt target.
+
+Fixes: bc4f9419ef5b3e037fd15d265bbc113fb8435e54
+Related: Mesa MR !43984
+Tested: PAYDAY 3 shooting range loading, 4 lanes, Alder Lake-P GT2
+         (PCI 8086:46a6, revision 0c), kernel 7.3.5-zen1
+---
+ src/intel/compiler/brw/brw_from_nir.cpp | 43 +++++++++++++++++++++++++++++-------------
+ 1 file changed, 29 insertions(+), 14 deletions(-)
+
+--- a/src/intel/compiler/brw/brw_from_nir.cpp
++++ b/src/intel/compiler/brw/brw_from_nir.cpp
+@@ -3812,19 +3812,34 @@
+       cmp->predicate = BRW_PREDICATE_NORMAL;
+       cmp->flag_subreg = sample_mask_flag_subreg(s);
+ 
+-      brw_inst *jump = bld.emit(BRW_OPCODE_HALT);
+-      jump->flag_subreg = sample_mask_flag_subreg(s);
+-      jump->predicate_inverse = true;
+-
+-      if (instr->intrinsic == nir_intrinsic_terminate ||
+-          instr->intrinsic == nir_intrinsic_terminate_if) {
+-         jump->predicate = BRW_PREDICATE_NORMAL;
+-      } else {
+-         /* Only jump when the whole quad is demoted.  For historical
+-          * reasons this is also used for discard.
+-          */
+-         jump->predicate = (devinfo->ver >= 20 ? XE2_PREDICATE_ANY :
+-                            BRW_PREDICATE_ALIGN1_ANY4H);
++      /* The fragment output lowering emits the render target writes before
++       * the halt target, so the halt target expands to HALT and SYNC.ALLWR
++       * ahead of the writes.  A demote halt in that position leaves the
++       * program with two HALT instructions that both target the halt target
++       * label, and i915 hangs on that sequence.
++       *
++       * The kill flag already predicates the render target writes, so a
++       * demoted quad writes nothing.  Dropping the demote halt therefore
++       * keeps the discard semantics and restores the program shape that the
++       * legacy output path produced.
++       */
++      brw_inst *jump = NULL;
++      if (instr->intrinsic != nir_intrinsic_demote &&
++          instr->intrinsic != nir_intrinsic_demote_if) {
++         jump = bld.emit(BRW_OPCODE_HALT);
++         jump->flag_subreg = sample_mask_flag_subreg(s);
++         jump->predicate_inverse = true;
++
++         if (instr->intrinsic == nir_intrinsic_terminate ||
++             instr->intrinsic == nir_intrinsic_terminate_if) {
++            jump->predicate = BRW_PREDICATE_NORMAL;
++         } else {
++            /* Only jump when the whole quad is demoted.  For historical
++             * reasons this is also used for discard.
++             */
++            jump->predicate = (devinfo->ver >= 20 ? XE2_PREDICATE_ANY :
++                               BRW_PREDICATE_ALIGN1_ANY4H);
++         }
+       }
+ 
+       if (instr->intrinsic == nir_intrinsic_terminate_if)
+@@ -6688,7 +6703,7 @@
+ 
+    brw_from_nir_emit_impl(ntb, nir_shader_get_entrypoint((nir_shader *)ntb.nir));
+ 
+-   if (s->stage > MESA_SHADER_FRAGMENT)
++   if (s->stage >= MESA_SHADER_FRAGMENT)
+       ntb.bld.emit(SHADER_OPCODE_HALT_TARGET);
+ 
+    ralloc_free(ntb.mem_ctx);
