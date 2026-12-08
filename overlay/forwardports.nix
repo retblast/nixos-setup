@@ -5,6 +5,9 @@ let
       stable = import inputs.nixpkgs-stable {
         inherit system;
         config.allowUnfree = true;
+        overlays = [
+          (import ./mesa-intel-payday3-hangfix.nix)
+        ];
       };
       usable-whisperx = import inputs.nixpkgs-usable-whisperx {
         inherit system;
@@ -17,6 +20,9 @@ let
       usable-opencode = import inputs.nixpkgs-fixed-opencode {
         inherit system;
         config.allowUnfree = true;
+        overlays = [
+          (import ./mesa-intel-payday3-hangfix.nix)
+        ];
       };
     });
 in
