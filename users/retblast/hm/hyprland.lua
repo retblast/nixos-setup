@@ -169,13 +169,23 @@ local tiled_workspaces = {}
 local runtime_dir = os.getenv("XDG_RUNTIME_DIR")
 local float_dir = runtime_dir and runtime_dir .. "/hypr-float-ws"
 if float_dir then
-	os.execute("mkdir -p -- '" .. float_dir:gsub("'", "'\\" .. "''") .. "'")
+	local quoted = "'" .. float_dir:gsub("'", "'\\" .. "''") .. "'"
+	os.execute("mkdir -p -- " .. quoted)
+	-- The table starts empty, so every workspace is tiled at load time.
+	-- Drop the markers of the previous state so the shell does not show
+	-- the dock on a workspace that is not floating.
+	os.execute("rm -f -- " .. quoted .. "/*")
+end
+
+-- A workspace is tiled until it is toggled to floating.
+local function is_tiled(id)
+	return tiled_workspaces[id] ~= false
 end
 
 local function sync_float_marker(workspace)
 	if not float_dir or not workspace or not workspace.id or workspace.id <= 0 then return end
 	local marker = float_dir .. "/" .. workspace.id
-	if tiled_workspaces[workspace.id] then
+	if is_tiled(workspace.id) then
 		os.remove(marker)
 	else
 		local file = io.open(marker, "w")
@@ -192,10 +202,11 @@ local function toggle_workspace_floating()
 	local workspace = hl.get_active_workspace()
 	if not workspace or not workspace.id or workspace.id <= 0 then return end
 	local id = workspace.id
-	tiled_workspaces[id] = not tiled_workspaces[id]
+	local tiled = not is_tiled(id)
+	tiled_workspaces[id] = tiled
 	for _, window in ipairs(hl.get_windows()) do
 		if window.workspace and window.workspace.id == id then
-			set_window_floating(window, not tiled_workspaces[id])
+			set_window_floating(window, not tiled)
 		end
 	end
 	sync_float_marker(workspace)
@@ -204,7 +215,7 @@ end
 hl.on("workspace.active", sync_float_marker)
 hl.on("window.open", function(window)
 	local workspace = window.workspace
-	if workspace and workspace.id and workspace.id > 0 and not tiled_workspaces[workspace.id] then
+	if workspace and workspace.id and workspace.id > 0 and not is_tiled(workspace.id) then
 		set_window_floating(window, true)
 	end
 end)
