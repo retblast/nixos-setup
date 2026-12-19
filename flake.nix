@@ -69,7 +69,7 @@
         overlays = [
           # TODO: Someday get how the n-v-e overlay works/is constructed
           nix-vscode-extensions.overlays.default
-          (builtins.getFlake "git+file:///home/retblast/Documents/SoftwareDevelopment/rshell?rev=9f53542879adf8d13fdf5d8317834baa237db7c1").overlays.default
+          (builtins.getFlake "git+file:///home/retblast/Documents/SoftwareDevelopment/rshell?rev=a9715f22632f17dd385df7dbabc7fcc5931d6bdb").overlays.default
         ]
         ++ import ./overlay { inherit inputs system; };
         system = "x86_64-linux";

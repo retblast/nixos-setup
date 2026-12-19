@@ -40,24 +40,47 @@ hl.monitor({
 -- takes the focus, so the keyboard and the new workspaces follow it.
 -- The screen is found by its EDID description, so the port does not
 -- matter.
-local gaming_workspace = "name:gaming"
+local gaming_workspace = "special:gaming"
 local function game_workspace(workspace)
-	return workspace and workspace.name == "gaming"
+	return workspace and workspace.addressable_name == gaming_workspace
+end
+
+-- The CRT is the gaming screen when it is connected. Without it, the
+-- Gaming workspace follows the focused screen, so the setup still works
+-- on a laptop.
+local function gaming_monitor()
+	return hl.get_monitor("desc:CRT HDMI") or hl.get_active_monitor()
+end
+
+local function toggle_gaming(monitor)
+	hl.dispatch(hl.dsp.focus({ monitor = monitor.name }))
+	hl.dispatch(hl.dsp.workspace.toggle_special("gaming"))
 end
 
 hl.workspace_rule({ workspace = gaming_workspace, monitor = "desc:CRT HDMI" })
 
 hl.window_rule({
 	match = { initial_class = "^steam_app_1272080$" },
-	workspace = gaming_workspace,
+	workspace = gaming_workspace .. " silent",
 	fullscreen = true,
 	immediate = true,
 })
 
+hl.on("window.open", function(window)
+	if not game_workspace(window.workspace) then return end
+	local monitor = gaming_monitor()
+	if monitor and not game_workspace(monitor.active_special_workspace) then
+		toggle_gaming(monitor)
+	end
+end)
+
+-- A special workspace only exists while it is open, so the toggle cannot
+-- look for one. The toggle itself opens and closes the workspace.
 hl.bind("SUPER + G", function()
-	local active = hl.get_active_workspace()
-	local target = game_workspace(active) and "previous" or gaming_workspace
-	hl.dispatch(hl.dsp.focus({ workspace = target }))
+	local monitor = gaming_monitor()
+	if monitor then
+		toggle_gaming(monitor)
+	end
 end)
 
 hl.on("monitor.added", function(mon)
@@ -189,7 +212,7 @@ end)
 local initializeStrip
 hl.on("hyprland.start", function()
 	initializeStrip()
-	hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP XDG_SESSION_TYPE")
+	hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_CLASS")
 	for _, workspace in ipairs(hl.get_workspaces()) do
 		sync_float_marker(workspace)
 	end
@@ -250,13 +273,7 @@ end
 -- and the empty edge dies. The right edge may sit one empty workspace
 -- past the last populated one, no further.
 local function monitorsByPosition()
-	local mons = {}
-	for _, mon in ipairs(hl.get_monitors()) do
-		-- Keep the game visible while the other displays slide.
-		if not game_workspace(mon.active_workspace) then
-			table.insert(mons, mon)
-		end
-	end
+	local mons = hl.get_monitors()
 	table.sort(mons, function(a, b)
 		if a.x ~= b.x then
 			return a.x < b.x
@@ -413,10 +430,20 @@ local function stripCanSlide(delta)
 	return base + #mons <= math.max(#mons, lastOccupied + 1)
 end
 
-local function slideStrip(delta)
-	if stripCanSlide(delta) then
-		slideUnit(delta)
+local function slideStrip(delta, origin)
+	if not stripCanSlide(delta) then return false end
+
+	local focused = hl.get_active_monitor()
+	origin = origin or (focused and focused.name)
+	local before = stripBase(monitorsByPosition())
+	slideUnit(delta)
+	if stripBase(monitorsByPosition()) ~= before + delta then return false end
+
+	local monitor = gaming_monitor()
+	if monitor and monitor.name == origin and game_workspace(monitor.active_special_workspace) then
+		toggle_gaming(monitor)
 	end
+	return true
 end
 
 -- Numeric shortcuts use the same limits as a swipe.
@@ -425,10 +452,6 @@ for i = 1, 10 do
 		local mons = monitorsByPosition()
 		local focused = hl.get_active_monitor()
 		if not focused then
-			return
-		end
-		if game_workspace(focused.active_workspace) then
-			hl.dispatch(hl.dsp.focus({ workspace = tostring(i) }))
 			return
 		end
 		local k = nil
@@ -445,7 +468,7 @@ for i = 1, 10 do
 		local cur = stripBase(mons)
 		while cur and cur < target and stripCanSlide(1) do
 			local before = cur
-			slideUnit(1)
+			slideStrip(1, focused.name)
 			cur = stripBase(monitorsByPosition())
 			if not cur or cur <= before then
 				break
@@ -453,7 +476,7 @@ for i = 1, 10 do
 		end
 		while cur and cur > target and cur > 1 do
 			local before = cur
-			slideUnit(-1)
+			slideStrip(-1, focused.name)
 			cur = stripBase(monitorsByPosition())
 			if not cur or cur >= before then
 				break
@@ -828,6 +851,7 @@ hl.gesture({
 			local neighbours = stripNeighbours(ids)
 			stripDrag = {
 				ids = ids,
+				origin = reference,
 				-- The monitor objects, in position order: the edges of
 				-- the band are read from them.
 				monitorList = mons,
@@ -905,9 +929,7 @@ hl.gesture({
 				and -drag.step * stripProjection(drag) >= STRIP_COMMIT_RATIO
 				and stripCanSlide(drag.step)
 			if commit then
-				local before = stripBase(monitorsByPosition())
-				slideStrip(drag.step)
-				commit = stripBase(monitorsByPosition()) == before + drag.step
+				commit = slideStrip(drag.step, drag.origin)
 			end
 			stripRelease(drag, commit)
 		end,
