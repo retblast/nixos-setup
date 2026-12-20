@@ -281,8 +281,8 @@ end
 -- base+i-1, so with two displays the visible pair is (base, base+1).
 -- A swipe moves the whole window: (1,2) -> (2,3) -> (3,4) -> (4,5),
 -- where 5 is created as the new right edge; swiping back retracts it
--- and the empty edge dies. The right edge may sit one empty workspace
--- past the last populated one, no further.
+-- and the empty edge dies. The leftmost monitor can reach the first
+-- empty workspace after the last occupied one.
 local function monitorsByPosition()
 	local mons = hl.get_monitors()
 	table.sort(mons, function(a, b)
@@ -313,6 +313,28 @@ local function restoreFocus(name)
 	end
 end
 
+-- The original focus factory. The shell's workspace focus goes through
+-- the strip; internal settles call this directly so they do not
+-- re-enter it.
+local rawFocus = hl.dsp.focus
+
+-- The strip changes focus to arrange workspaces. Some focus
+-- dispatchers warp the pointer to the focused window or monitor by
+-- default; keep the pointer still while a strip sequence runs.
+local function withoutCursorWarps(fn)
+	local previous = hl.get_config("cursor:no_warps")
+	if previous then
+		return fn()
+	end
+	hl.config({ cursor = { no_warps = true } })
+	local ok, result = pcall(fn)
+	hl.config({ cursor = { no_warps = previous or false } })
+	if not ok then
+		error(result, 0)
+	end
+	return result
+end
+
 -- One unit slide. Every monitor shows base+i-1 before the call and
 -- base+delta+i-1 after. Each monitor's pass: create the target id if
 -- it died as an empty workspace (focus creates on the focused
@@ -331,11 +353,11 @@ local function settleMonitor(mon, targetId)
 	local tid = tostring(targetId)
 	if not hl.get_workspace(tid) then
 		hl.dispatch(hl.dsp.focus({ monitor = mon.name }))
-		hl.dispatch(hl.dsp.focus({ workspace = tid }))
+		hl.dispatch(rawFocus({ workspace = tid }))
 	end
 	hl.dispatch(hl.dsp.workspace.move({ workspace = tid, monitor = mon.name }))
 	hl.dispatch(hl.dsp.focus({ monitor = mon.name }))
-	hl.dispatch(hl.dsp.focus({ workspace = tid }))
+	hl.dispatch(rawFocus({ workspace = tid }))
 end
 
 local stripInitialized = false
@@ -396,7 +418,7 @@ local function slideUnit(delta)
 				settleMonitor(mons[1], target)
 				restoreFocus(focused and focused.name or nil)
 			else
-				hl.dispatch(hl.dsp.focus({ workspace = tostring(target) }))
+				hl.dispatch(rawFocus({ workspace = tostring(target) }))
 			end
 		end
 		return
@@ -423,14 +445,9 @@ local function slideUnit(delta)
 	restoreFocus(focused and focused.name or nil)
 end
 
--- Allow one empty workspace after the last occupied workspace.
+-- Allow one trailing empty workspace per monitor.
 -- Pinned windows follow the monitor and do not extend this limit.
-local function stripCanSlide(delta)
-	local mons = monitorsByPosition()
-	local base = stripBase(mons)
-	if not base then return false end
-	if delta < 0 then return base > 1 end
-
+local function maxStripBase()
 	local lastOccupied = 0
 	for _, window in ipairs(hl.get_windows()) do
 		local ws = window.workspace
@@ -438,7 +455,15 @@ local function stripCanSlide(delta)
 			lastOccupied = math.max(lastOccupied, ws.id)
 		end
 	end
-	return base + #mons <= math.max(#mons, lastOccupied + 1)
+	return lastOccupied + 1
+end
+
+local function stripCanSlide(delta)
+	local mons = monitorsByPosition()
+	local base = stripBase(mons)
+	if not base then return false end
+	if delta < 0 then return base > 1 end
+	return base < maxStripBase()
 end
 
 local function slideStrip(delta, origin)
@@ -447,7 +472,9 @@ local function slideStrip(delta, origin)
 	local focused = hl.get_active_monitor()
 	origin = origin or (focused and focused.name)
 	local before = stripBase(monitorsByPosition())
-	slideUnit(delta)
+	withoutCursorWarps(function()
+		slideUnit(delta)
+	end)
 	if stripBase(monitorsByPosition()) ~= before + delta then return false end
 
 	local monitor = gaming_monitor()
@@ -455,6 +482,70 @@ local function slideStrip(delta, origin)
 		toggle_gaming(monitor)
 	end
 	return true
+end
+
+-- Put a workspace on the main screen: the main monitor shows `id`,
+-- the monitors to its right show the following ids and the monitors to
+-- its left the previous ones. The strip stays packed and anchored to
+-- the leftmost monitor. The settle order matches slideUnit: rightward
+-- jumps run right to left, leftward jumps left to right, so every
+-- target workspace is dormant when it is claimed.
+local function focusWorkspaceOnMain(id, mons, maxBase)
+	local n = #mons
+	if n < 2 then return end
+	local base = stripBase(mons)
+	if not base then return end
+
+	local mainIndex = 1
+	for i, mon in ipairs(mons) do
+		if mon.description == "CRT HDMI" then
+			mainIndex = i
+			break
+		end
+	end
+	local targetBase = math.min(id - (mainIndex - 1), maxBase)
+	if targetBase < 1 then targetBase = 1 end
+	if targetBase == base then return end
+
+	if targetBase > base then
+		for i = n, 1, -1 do
+			settleMonitor(mons[i], targetBase + i - 1)
+		end
+	else
+		for i = 1, n do
+			settleMonitor(mons[i], targetBase + i - 1)
+		end
+	end
+end
+
+-- The shell focuses a workspace through the IPC dispatch command, which
+-- in the Lua config evaluates hl.dispatch(hl.dsp.focus({ workspace = id })).
+-- Wrap the focus factory so that request scrolls the strip instead of
+-- jumping the workspace onto whichever monitor holds it. The scroll and
+-- the final focus run together when the dispatcher is invoked.
+hl.dsp.focus = function(target)
+	local plainWorkspace = type(target) == "table"
+		and target.workspace ~= nil
+		and target.monitor == nil
+		and target.window == nil
+		and target.direction == nil
+		and not target.on_current_monitor
+	if not plainWorkspace then
+		return rawFocus(target)
+	end
+	local id = tonumber(target.workspace)
+	if not id or id < 1 or id ~= math.floor(id) then
+		return rawFocus(target)
+	end
+	return function()
+		local mons = monitorsByPosition()
+		local maxBase = maxStripBase()
+		if id > maxBase + #mons - 1 then return end
+		withoutCursorWarps(function()
+			focusWorkspaceOnMain(id, mons, maxBase)
+			hl.dispatch(rawFocus(target))
+		end)
+	end
 end
 
 -- Numeric shortcuts use the same limits as a swipe.
