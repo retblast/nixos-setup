@@ -126,6 +126,7 @@
           };
         };
 
+        /* Disabled until the installer initrd works with the shared kernel.
         # nix build .#nixosConfigurations.TaihouLite.config.system.build.isoImage
         TaihouLite = nixpkgs.lib.nixosSystem {
           pkgs = pkgs;
@@ -140,6 +141,7 @@
             username = "retblast";
           };
         };
+        */
 
         Hearts = nixpkgs.lib.nixosSystem {
           modules = [
